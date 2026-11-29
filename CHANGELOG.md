@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2
+
+- Phone key bar: holding an arrow key keeps it moving, like a hardware
+  keyboard (after half a second, about 16 presses a second). Backspace,
+  Delete, Home, End, Page Up and Page Down repeat too; Enter, Esc, Tab and
+  Ctrl keys never do.
+
 ## 0.6.1
 
 - Tapping or clicking a highlighted link now opens it (0.6.0 highlighted

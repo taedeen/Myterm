@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../rust/api.dart';
+import 'repeat_key.dart';
 
 /// Swipeable rows of extra keys above the keyboard (spec 3.5 A).
 class KeyBar extends StatefulWidget {
@@ -58,7 +59,13 @@ class _KeyBarState extends State<KeyBar> {
               padding: const EdgeInsets.symmetric(horizontal: 2),
               children: [
                 for (final key in row)
-                  TextButton(
+                  RepeatKey(
+                    repeat: switch (key.action) {
+                      KeyActionDto_Bytes(:final field0) => repeatsWhenHeld(field0),
+                      _ => false,
+                    },
+                    onPress: () => _press(key),
+                    child: TextButton(
                       onPressed: () => _press(key),
                       style: TextButton.styleFrom(
                         foregroundColor: green,
@@ -70,6 +77,7 @@ class _KeyBarState extends State<KeyBar> {
                       child: key.action is KeyActionDto_TypePassword
                           ? const Tooltip(message: 'Type password', child: Icon(Icons.key, size: 20))
                           : Text(key.label, style: const TextStyle(fontSize: 15)),
+                    ),
                   ),
               ],
             ),
