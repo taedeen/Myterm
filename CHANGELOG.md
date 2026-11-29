@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 - Phone key bar: holding an arrow key keeps it moving, like a hardware
   keyboard (after half a second, about 16 presses a second). Backspace,
