@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Tapping or clicking a highlighted link now opens it (0.6.0 highlighted
+  links but taps never reached them).
+
 ## 0.6.0
 
 - **Links in the terminal.** http and https links are highlighted; tap one
