@@ -2,13 +2,14 @@
 
 Ideas for MyTerm, grouped by area. ✅ = done (version), ⭐ = priority.
 
-## Order (2026-11-16 review)
+## Order (2026-11-29 review)
 
-Now: Linux command line, change master password, host key alerts on every
-device, `~/.ssh/config` import, port forwarding, scrollback search, confirm
-before connect. Next: SFTP, FIDO2 keys, snippet library, audit export, health
-card, Wake-on-LAN, Android widget. Later: recording, Proxmox/scan import,
-Home Assistant actions, TPM keys on Windows, iOS.
+Working faster and homelab, in stages: 0.6.0 links, scrollback search,
+snippet library, health card (done); 0.6.1 SFTP file browser; 0.6.2 session
+recording, Proxmox and network-scan import. Then: port forwarding, host key
+alerts on every device, confirm before connect, FIDO2 keys, audit export,
+Wake-on-LAN, Android widget. Later: Home Assistant actions, TPM keys on
+Windows, iOS.
 
 ## Staying connected
 - ✅ 0.3.0 ⭐ **Auto-reattach.** "Keep session running" hosts run in tmux on
@@ -22,14 +23,14 @@ Home Assistant actions, TPM keys on Windows, iOS.
 
 ## Working faster
 - ✅ 0.3.0 ⭐ **Type in several sessions at once (broadcast).**
-- **Snippet library:** folders, per-host snippets, run-on-connect commands.
+- ✅ 0.6.0 **Snippet library:** folders, per-host snippets, run-on-connect
+  commands (each device approves a new or changed one).
 - **SFTP file browser:** browse, upload, download, view logs.
-- **Search the scrollback,** highlighting errors and IP addresses.
-- **Clickable links in the terminal.** Underline URLs in terminal output in the
-  apps and `myterm` (http, https, and bare hostnames such as `example.com/path`).
-  Phone: tap opens it in the browser, long-press copies. Windows: Ctrl+click opens,
-  right-click offers Open or Copy. CLI: emit OSC 8 hyperlinks so terminals that
-  support them make URLs clickable.
+- ✅ 0.6.0 **Search the scrollback,** highlighting errors and IP addresses.
+- ✅ 0.6.0 **Clickable links in the terminal** (apps): http and https links
+  are highlighted; a tap shows the full address with Open and Copy.
+  Still to do: bare hostnames such as `example.com/path`, and OSC 8
+  hyperlinks from `myterm` so other terminals make URLs clickable.
 - **Session recording** for replay and change records.
 
 ## Security
@@ -44,7 +45,7 @@ Home Assistant actions, TPM keys on Windows, iOS.
 
 ## Homelab
 - **Inventory import** from `~/.ssh/config`, Proxmox, or a scan of a VLAN.
-- **Host health card:** uptime, disk, load, pending updates on connect.
+- ✅ 0.6.0 **Host health card:** uptime, disk, load, pending updates on connect.
 - **Home Assistant actions:** run a host's snippet from an HA dashboard or
   automation through the sync server.
 

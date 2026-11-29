@@ -1,5 +1,8 @@
 package dev.myterm.myterm
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.WindowManager
 import androidx.biometric.BiometricPrompt
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -81,6 +84,33 @@ class MainActivity : FlutterFragmentActivity() {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                         }
                         result.success(null)
+                    }
+
+                    // Copies with a real label (Flutter's own copy is labelled
+                    // "text label?"), so keyboards' clipboard history keeps it.
+                    "copyText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("MyTerm", text))
+                        result.success(null)
+                    }
+
+                    // Opens an http(s) link from the terminal in the browser.
+                    // Dart only sends http and https links the user confirmed.
+                    "openUrl" -> {
+                        val uri = android.net.Uri.parse(call.argument<String>("url") ?: "")
+                        if (uri.scheme != "http" && uri.scheme != "https") {
+                            result.success(false)
+                        } else {
+                            try {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                result.success(false)
+                            }
+                        }
                     }
 
                     "deviceModel" -> {

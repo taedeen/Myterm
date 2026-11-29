@@ -45,6 +45,7 @@ def windows(name: str) -> None:
 pair("first-run", "vault", "phone-first-run")
 pair("hosts", "host-edit", "phone-hosts")
 pair("host-key", "terminal", "phone-session")
+pair("search", "snippets", "phone-search")
 pair("settings", "devices", "phone-sync")
 for n in ("split", "settings", "devices"):
     windows(n)

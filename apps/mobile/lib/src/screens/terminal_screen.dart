@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -11,8 +12,10 @@ import 'package:xterm/xterm.dart';
 import '../app_state.dart';
 import '../native.dart';
 import '../rust/api.dart';
+import '../terminal_find.dart';
 import '../terminal_session.dart';
 import '../terminal_style.dart';
+import '../terminal_text.dart';
 import '../widgets/key_bar.dart';
 import '../widgets/suggestion_bar.dart';
 
@@ -76,6 +79,174 @@ class _TerminalScreenState extends State<TerminalScreen> {
   final _focusNodes = [FocusNode(), FocusNode()];
 
   TerminalSession get s => _panes[_focused];
+
+  GlobalObjectKey<TerminalPaneState> _paneKey(TerminalSession x) => GlobalObjectKey<TerminalPaneState>(x);
+  TerminalPaneState? get _pane0 => _paneKey(s).currentState;
+
+  // ------------------------------------------------------------ search bar
+
+  bool _searching = false;
+  final _query = TextEditingController();
+  final _queryFocus = FocusNode();
+  FindMode _mode = FindMode.text;
+  int _hitCount = 0;
+  Timer? _searchTimer;
+
+  void _toggleSearch() {
+    setState(() => _searching = !_searching);
+    if (_searching) {
+      _queryFocus.requestFocus();
+      _runSearch();
+    } else {
+      _pane0?.clearSearch();
+      _focusPane(_focused);
+    }
+  }
+
+  void _queueSearch() {
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 250), _runSearch);
+  }
+
+  void _runSearch() {
+    final n = _pane0?.search(_query.text, _mode) ?? 0;
+    if (mounted) setState(() => _hitCount = n);
+  }
+
+  void _step(int d) {
+    _pane0?.step(d);
+    setState(() {});
+  }
+
+  Widget _searchBar() {
+    final pane = _pane0;
+    final at = pane == null || pane.currentHit < 0 ? 0 : pane.currentHit + 1;
+    return Material(
+      color: const Color(0xFF20243A),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+        child: Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _query,
+              focusNode: _queryFocus,
+              enabled: _mode == FindMode.text,
+              style: const TextStyle(color: Colors.white),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: switch (_mode) {
+                  FindMode.text => 'Find in scrollback',
+                  FindMode.errors => 'Errors and failures',
+                  FindMode.ips => 'IP addresses',
+                },
+              ),
+              onChanged: (_) => _queueSearch(),
+              onSubmitted: (_) => _step(HardwareKeyboard.instance.isShiftPressed ? 1 : -1),
+            ),
+          ),
+          const SizedBox(width: 4),
+          PopupMenuButton<FindMode>(
+            tooltip: 'What to find',
+            initialValue: _mode,
+            icon: Icon(switch (_mode) {
+              FindMode.text => Icons.text_fields,
+              FindMode.errors => Icons.error_outline,
+              FindMode.ips => Icons.lan_outlined,
+            }),
+            onSelected: (m) {
+              setState(() => _mode = m);
+              _runSearch();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: FindMode.text, child: Text('Text')),
+              PopupMenuItem(value: FindMode.errors, child: Text('Errors')),
+              PopupMenuItem(value: FindMode.ips, child: Text('IP addresses')),
+            ],
+          ),
+          Text(_hitCount == 0 ? 'None' : '$at/$_hitCount', style: const TextStyle(color: Colors.white70)),
+          IconButton(tooltip: 'Older', onPressed: _hitCount == 0 ? null : () => _step(-1), icon: const Icon(Icons.keyboard_arrow_up)),
+          IconButton(tooltip: 'Newer', onPressed: _hitCount == 0 ? null : () => _step(1), icon: const Icon(Icons.keyboard_arrow_down)),
+          IconButton(tooltip: 'Close', onPressed: _toggleSearch, icon: const Icon(Icons.close)),
+        ]),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------ links
+
+  Future<void> _openLink(String url) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Open link?'),
+        content: SelectableText(url, style: const TextStyle(fontFamily: 'monospace')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'copy'), child: const Text('Copy')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'open'), child: const Text('Open')),
+        ],
+      ),
+    );
+    if (choice == 'copy') {
+      await Native.copyText(url);
+      _toast('Link copied');
+    } else if (choice == 'open' && !await Native.openUrl(url)) {
+      _toast('No app could open the link');
+    }
+  }
+
+  // ------------------------------------------------------------ health card
+
+  Widget _healthCard(TerminalSession t) {
+    final h = t.health;
+    final style = const TextStyle(color: Colors.white, fontSize: 13);
+    final parts = <Widget>[];
+    void add(IconData icon, String text, {Color? color}) => parts.add(Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 15, color: color ?? Colors.white70),
+          const SizedBox(width: 3),
+          Text(text, style: style.copyWith(color: color)),
+        ]));
+    if (t.healthLoading && h == null) {
+      add(Icons.monitor_heart_outlined, 'Checking ${t.host.label}…');
+    } else if (t.healthError != null) {
+      add(Icons.monitor_heart_outlined, 'Health check failed', color: Colors.orange.shade300);
+    } else if (h != null) {
+      if (h.uptime != null) add(Icons.schedule, h.uptime!.replaceFirst(RegExp(r'^up\s+'), ''));
+      final load = h.load;
+      if (load != null && load.length == 3) add(Icons.speed, load.map((v) => v.toStringAsFixed(2)).join(' '));
+      if (h.diskUsedPercent != null) {
+        final used = h.diskUsedPercent!;
+        add(Icons.storage, '$used% used${h.diskFree == null ? '' : ', ${h.diskFree} free'}',
+            color: used >= 90 ? Colors.red.shade300 : (used >= 80 ? Colors.orange.shade300 : null));
+      }
+      if (h.updates != null) {
+        add(Icons.system_update_alt, h.updates == 0 ? 'Up to date' : '${h.updates} update${h.updates == 1 ? '' : 's'}',
+            color: h.updates! > 0 ? Colors.lightBlue.shade200 : null);
+      }
+      if (parts.isEmpty) add(Icons.monitor_heart_outlined, 'No health details (the check needs a Linux or BSD shell)');
+    }
+    return Material(
+      color: const Color(0xFF1E2A3A),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 2, 0, 2),
+        child: Row(children: [
+          Expanded(child: Wrap(spacing: 12, runSpacing: 2, children: parts)),
+          IconButton(
+            tooltip: 'Check again',
+            visualDensity: VisualDensity.compact,
+            onPressed: t.healthLoading ? null : t.refreshHealth,
+            icon: const Icon(Icons.refresh, size: 18, color: Colors.white70),
+          ),
+          IconButton(
+            tooltip: 'Hide',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => t.healthDismissed = true),
+            icon: const Icon(Icons.close, size: 18, color: Colors.white70),
+          ),
+        ]),
+      ),
+    );
+  }
   TerminalController get terminalController => _controllers[_focused];
   final _activeTab = GlobalKey();
 
@@ -91,12 +262,19 @@ class _TerminalScreenState extends State<TerminalScreen> {
     });
     _focusPane(_focused);
     _revealActiveTab();
+    if (_searching) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? _runSearch() : null);
   }
 
   void _focusPane(int i) {
     if (i >= _panes.length) return;
-    if (_focused != i) setState(() => _focused = i);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _focusNodes[i].requestFocus());
+    final moved = _focused != i;
+    if (moved) setState(() => _focused = i);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_searching) _focusNodes[i].requestFocus();
+      // The search follows the pane in use.
+      if (_searching && moved) _runSearch();
+    });
   }
 
   /// Off → side by side → top and bottom → off. The second pane shows
@@ -142,7 +320,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       },
       child: TerminalPane(
         terminal: _panes[i].terminal,
-        key: ObjectKey(_panes[i]),
+        key: _paneKey(_panes[i]),
         controller: _controllers[i],
         focusNode: _focusNodes[i],
         autofocus: focused,
@@ -152,6 +330,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         onCopy: _copySelection,
         // Windows: right-click pastes.
         onRightClick: Platform.isWindows ? _paste : null,
+        onLink: _openLink,
       ),
     );
     if (_split == null) return pane;
@@ -191,6 +370,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
     for (final f in _focusNodes) {
       f.dispose();
     }
+    _searchTimer?.cancel();
+    _query.dispose();
+    _queryFocus.dispose();
     super.dispose();
   }
 
@@ -273,7 +455,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final text = s.terminal.buffer.getText(sel).trimRight();
     if (clear) terminalController.clearSelection();
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
+    await Native.copyText(text);
     _toast('Copied ${text.length} characters');
   }
 
@@ -290,6 +472,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
   /// shell as usual when there are no suggestions (and from the key bar).
   KeyEventResult _suggestionKey(KeyEvent event) {
     final key = event.logicalKey;
+    final kb = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.keyF && kb.isControlPressed && kb.isShiftPressed) {
+      if (event is KeyDownEvent) _toggleSearch();
+      return KeyEventResult.handled;
+    }
     if (event is KeyUpEvent) {
       return (key == LogicalKeyboardKey.tab && s.suggestions.isNotEmpty) ||
               (key == LogicalKeyboardKey.enter && s.selected != null)
@@ -463,6 +650,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ),
               ),
+            if (s.host.healthCard == true && !s.healthDismissed && (s.health != null || s.healthLoading || s.healthError != null))
+              _healthCard(s),
+            if (_searching) _searchBar(),
             Expanded(
               child: _split == null
                   ? _pane(0)
@@ -486,6 +676,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
               onSplit: _cycleSplit,
               broadcast: widget.state.broadcasting ? widget.state.broadcast : const {},
               onBroadcast: _broadcastSheet,
+              searching: _searching,
+              onSearch: _toggleSearch,
             ),
             KeyBar(
               profile: profile,
@@ -517,6 +709,8 @@ class _SessionTabs extends StatelessWidget {
     required this.onSplit,
     required this.broadcast,
     required this.onBroadcast,
+    required this.searching,
+    required this.onSearch,
   });
 
   final List<TerminalSession> sessions;
@@ -532,6 +726,8 @@ class _SessionTabs extends StatelessWidget {
   final VoidCallback onSplit;
   final Set<TerminalSession> broadcast;
   final VoidCallback onBroadcast;
+  final bool searching;
+  final VoidCallback onSearch;
 
   /// "user@host", with a number when the same host is open more than once.
   static String titleFor(List<TerminalSession> sessions, TerminalSession t) {
@@ -583,6 +779,15 @@ class _SessionTabs extends StatelessWidget {
               },
             ),
           ),
+        ),
+        const SizedBox(width: 4),
+        IconButton.filledTonal(
+          style: _compact,
+          iconSize: 18,
+          onPressed: onSearch,
+          tooltip: 'Find in scrollback (Ctrl+Shift+F)',
+          isSelected: searching,
+          icon: const Icon(Icons.search),
         ),
         const SizedBox(width: 4),
         IconButton.filledTonal(
@@ -774,6 +979,7 @@ class TerminalPane extends StatefulWidget {
     this.autofocus = true,
     this.focusNode,
     this.onRightClick,
+    this.onLink,
   });
 
   final Terminal terminal;
@@ -788,6 +994,9 @@ class TerminalPane extends StatefulWidget {
   final bool autofocus;
   final FocusNode? focusNode;
   final VoidCallback? onRightClick;
+
+  /// A tap on an http(s) link.
+  final void Function(String url)? onLink;
 
   /// Handles the zoom keys before the terminal sees them.
   KeyEventResult _zoomKey(KeyEvent event) {
@@ -805,15 +1014,33 @@ class TerminalPane extends StatefulWidget {
   }
 
   @override
-  State<TerminalPane> createState() => _TerminalPaneState();
+  State<TerminalPane> createState() => TerminalPaneState();
 }
 
 /// Selecting past the top or bottom edge scrolls the terminal and keeps
 /// extending the selection, so more than one screen can be selected (xterm's
 /// own long-press and drag selection stop at the visible page).
-class _TerminalPaneState extends State<TerminalPane> {
+class TerminalPaneState extends State<TerminalPane> {
   final _view = GlobalKey<TerminalViewState>();
   final _scroll = ScrollController();
+
+  // Links on screen get a faint highlight; recomputed shortly after output
+  // or scrolling, for the visible rows only.
+  late Marks _linkMarks = Marks(widget.controller);
+  Timer? _linkTimer;
+  static const _linkColor = Color(0x402E86DE);
+
+  // Search: every match is marked, the current one more strongly.
+  late Marks _hitMarks = Marks(widget.controller);
+  late Marks _currentMark = Marks(widget.controller);
+  List<TextMatch> _hits = const [];
+  int _current = -1;
+  static const _hitColor = Color(0x66F1C40F);
+  static const _currentColor = Color(0xCCE67E22);
+  static const _maxMarked = 2000;
+
+  int get hitCount => _hits.length;
+  int get currentHit => _current;
 
   /// A finger or mouse button is down, and the selection changed since.
   bool _down = false;
@@ -830,6 +1057,9 @@ class _TerminalPaneState extends State<TerminalPane> {
   void initState() {
     super.initState();
     widget.controller.addListener(_selectionChanged);
+    widget.terminal.addListener(_scheduleLinks);
+    _scroll.addListener(_scheduleLinks);
+    _scheduleLinks();
   }
 
   @override
@@ -838,15 +1068,113 @@ class _TerminalPaneState extends State<TerminalPane> {
     if (old.controller != widget.controller) {
       old.controller.removeListener(_selectionChanged);
       widget.controller.addListener(_selectionChanged);
+      _linkMarks.clear();
+      clearSearch();
+      _linkMarks = Marks(widget.controller);
+      _hitMarks = Marks(widget.controller);
+      _currentMark = Marks(widget.controller);
+    }
+    if (old.terminal != widget.terminal) {
+      old.terminal.removeListener(_scheduleLinks);
+      widget.terminal.addListener(_scheduleLinks);
+      clearSearch();
+      _scheduleLinks();
     }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_selectionChanged);
+    widget.terminal.removeListener(_scheduleLinks);
+    _linkTimer?.cancel();
+    _linkMarks.clear();
+    _hitMarks.clear();
+    _currentMark.clear();
     _autoScroll?.cancel();
     _scroll.dispose();
     super.dispose();
+  }
+
+  // ------------------------------------------------------------ links
+
+  void _scheduleLinks() {
+    if (_linkTimer?.isActive ?? false) return;
+    _linkTimer = Timer(const Duration(milliseconds: 300), _markLinks);
+  }
+
+  /// The buffer rows on screen.
+  (int, int)? _visibleRows() {
+    final render = _view.currentState?.renderTerminal;
+    final size = context.size;
+    if (render == null || size == null) return null;
+    return (render.getCellOffset(Offset.zero).y, render.getCellOffset(Offset(0, size.height)).y);
+  }
+
+  void _markLinks() {
+    if (!mounted) return;
+    _linkMarks.clear();
+    final rows = _visibleRows();
+    if (rows == null) return;
+    final buffer = widget.terminal.buffer;
+    for (final line in logicalLines(BufferGrid(buffer), from: rows.$1, to: rows.$2)) {
+      if (!line.text.contains('://')) continue;
+      for (final m in findLinks(line)) {
+        _linkMarks.add(buffer, m, _linkColor);
+      }
+    }
+  }
+
+  void _tapUp(TapUpDetails _, CellOffset cell) {
+    final onLink = widget.onLink;
+    if (onLink == null || widget.controller.selection != null) return;
+    final buffer = widget.terminal.buffer;
+    if (cell.y >= buffer.lines.length) return;
+    final url = linkAt(BufferGrid(buffer), Cell(cell.y, cell.x));
+    if (url != null && isOpenableLink(url)) onLink(url);
+  }
+
+  // ------------------------------------------------------------ search
+
+  /// Finds [query] (or errors / IP addresses) in the whole scrollback and
+  /// jumps to the newest match. Returns how many there are.
+  int search(String query, FindMode mode) {
+    clearSearch();
+    if (mode == FindMode.text && query.isEmpty) return 0;
+    final buffer = widget.terminal.buffer;
+    _hits = [for (final line in logicalLines(BufferGrid(buffer))) ...findIn(line, mode, query)];
+    final start = math.max(0, _hits.length - _maxMarked);
+    for (var i = start; i < _hits.length; i++) {
+      _hitMarks.add(buffer, _hits[i], _hitColor);
+    }
+    if (_hits.isNotEmpty) _show(_hits.length - 1);
+    return _hits.length;
+  }
+
+  /// Moves to the next (1) or previous (-1) match, wrapping round.
+  void step(int delta) {
+    if (_hits.isEmpty) return;
+    _show((_current + delta) % _hits.length);
+  }
+
+  void clearSearch() {
+    _hitMarks.clear();
+    _currentMark.clear();
+    _hits = const [];
+    _current = -1;
+  }
+
+  void _show(int i) {
+    _current = i;
+    _currentMark.clear();
+    final hit = _hits[i];
+    _currentMark.add(widget.terminal.buffer, hit, _currentColor);
+    final render = _view.currentState?.renderTerminal;
+    if (render == null || !_scroll.hasClients) return;
+    final height = context.size?.height ?? 0;
+    final position = _scroll.position;
+    final target = (hit.start.row * render.lineHeight - height / 2 + render.lineHeight)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    _scroll.jumpTo(target);
   }
 
   void _selectionChanged() {
@@ -957,6 +1285,7 @@ class _TerminalPaneState extends State<TerminalPane> {
           autofocus: widget.autofocus,
           focusNode: widget.focusNode,
           onSecondaryTapDown: onRightClick == null ? null : (_, __) => onRightClick(),
+          onTapUp: _tapUp,
           backgroundOpacity: 0,
           theme: TerminalThemes.defaultTheme,
           textStyle: widget.style,

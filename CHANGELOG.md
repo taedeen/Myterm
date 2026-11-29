@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0
+
+- **Links in the terminal.** http and https links are highlighted; tap one
+  (or click it on Windows) to see the full address, then open or copy it.
+  Other kinds of link are never opened.
+- **Find in scrollback.** The search button (Ctrl+Shift+F on a keyboard)
+  searches the whole scrollback and highlights every match; the arrows step
+  through them. Two quick filters find error lines (failed, refused, denied,
+  ...) and IP addresses.
+- **Snippet library.** Snippets have folders, can belong to chosen hosts
+  (they are only suggested there), and can run when a new tab to those hosts
+  connects. Each device shows a run-on-connect snippet and asks before
+  running it the first time and again whenever its text changes; runs are
+  recorded in the audit log, never typed into other sessions, and don't
+  repeat on reconnects or on "Keep session running" hosts. Snippets can now
+  be deleted.
+- **Host health card.** Turn on "Health card" for a host to see uptime, load,
+  disk space and waiting package updates when you connect. The check runs
+  read-only commands on a separate channel, so nothing is typed into your
+  shell or its history.
+- Android: copied text now shows up in the keyboard's clipboard history
+  (Gboard). Copies go through Android's clipboard directly, labelled MyTerm.
+
 ## 0.5.2
 
 - Selecting text: drag past the top or bottom of the terminal and it scrolls,

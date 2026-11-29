@@ -1,4 +1,4 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, Process;
 
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
@@ -114,6 +114,40 @@ class Native {
     if (skipPlatformAuth) return true;
     if (Platform.isWindows) return _hello(title);
     return await _ch.invokeMethod<bool>('confirmUser', {'title': title}) ?? false;
+  }
+
+  /// Puts text on the clipboard. On Android this goes through the native
+  /// ClipboardManager with a "MyTerm" label: Gboard didn't add copies made with
+  /// Flutter's Clipboard.setData to its clipboard history.
+  static Future<void> copyText(String text) async {
+    if (_android) {
+      try {
+        await _ch.invokeMethod('copyText', {'text': text});
+        return;
+      } on PlatformException {
+        // Fall back to Flutter's copy below.
+      }
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+  }
+
+  /// Opens an http or https [url] in the default browser. Anything else is
+  /// refused. Returns false if nothing could open it.
+  static Future<bool> openUrl(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) return false;
+    final text = uri.toString();
+    try {
+      if (_android) return await _ch.invokeMethod<bool>('openUrl', {'url': text}) ?? false;
+      if (Platform.isWindows) {
+        // No shell: the URL is one argument to the handler, never parsed as a command.
+        final r = await Process.run('rundll32', ['url.dll,FileProtocolHandler', text]);
+        return r.exitCode == 0;
+      }
+      if (Platform.isLinux) return (await Process.run('xdg-open', [text])).exitCode == 0;
+      if (Platform.isMacOS) return (await Process.run('open', [text])).exitCode == 0;
+    } catch (_) {}
+    return false;
   }
 
   /// FLAG_SECURE: blocks screenshots and screen recording of vault screens.

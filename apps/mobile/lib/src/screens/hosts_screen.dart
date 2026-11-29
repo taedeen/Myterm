@@ -151,6 +151,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
   late bool _syncHistory = widget.host?.syncHistory ?? true;
   late bool _useCertificate = widget.host?.useCertificate ?? false;
   late bool _persistent = widget.host?.persistent ?? false;
+  late bool _healthCard = widget.host?.healthCard ?? false;
   // One jump host is picked here; it may itself go through others.
   late String? _jumpHostId = (widget.host?.jumpChain.isNotEmpty ?? false) ? widget.host!.jumpChain.last : null;
   List<HardwareKey> _hwKeys = [];
@@ -204,6 +205,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
         jumpChain: _jumpHostId == null ? const [] : [_jumpHostId!],
         useCertificate: _useCertificate,
         persistent: _persistent,
+        healthCard: _healthCard,
       );
       _credentialId = await widget.state.saveHostPassword(
         draft,
@@ -230,6 +232,7 @@ class _HostEditScreenState extends State<HostEditScreen> {
         jumpChain: _jumpHostId == null ? const [] : [_jumpHostId!],
         useCertificate: _useCertificate,
         persistent: _persistent,
+        healthCard: _healthCard,
       ),
     );
     await widget.state.save();
@@ -335,6 +338,13 @@ class _HostEditScreenState extends State<HostEditScreen> {
               'and the same tab on another device picks up where you left off'),
           value: _persistent,
           onChanged: (v) => setState(() => _persistent = v),
+        ),
+        SwitchListTile(
+          title: const Text('Health card'),
+          subtitle: const Text('On connect, show uptime, load, disk space and waiting updates. '
+              'Runs read-only commands on a separate channel; nothing is typed into your shell'),
+          value: _healthCard,
+          onChanged: (v) => setState(() => _healthCard = v),
         ),
         SwitchListTile(
           title: const Text('Sign in with MyTerm certificate'),

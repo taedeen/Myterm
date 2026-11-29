@@ -22,11 +22,13 @@
 //! - [`audit`]      hash-chained audit log                         (6.3)
 //! - [`codec`]      binary encoding for storage and sync payloads
 //! - [`sha256`]     minimal SHA-256 used for fingerprints and audit
+//! - [`health`]     host health card: the read-only check and its parser
 
 pub mod audit;
 pub mod cdtrack;
 pub mod codec;
 pub mod completion;
+pub mod health;
 pub mod history;
 pub mod inject;
 pub mod keybar;

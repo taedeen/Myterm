@@ -8,6 +8,7 @@ import 'package:xterm/xterm.dart';
 import 'app_state.dart';
 import 'native.dart';
 import 'rust/api.dart';
+import 'snippets.dart';
 
 /// One SSH session and its terminal buffer.
 ///
@@ -74,6 +75,16 @@ class TerminalSession extends ChangeNotifier {
   AuthChoice? _reusableAuth; // stored / hardware: safe to reuse unprompted
   Timer? _retry;
   int _attempt = 0;
+
+  // Once per tab, on its first successful connect (not on reconnects).
+  bool _firstStartDone = false;
+
+  /// The host health card, for hosts that show it.
+  HealthDto? health;
+  bool healthLoading = false;
+  String? healthError;
+  bool healthDismissed = false;
+
   static const _backoff = [1, 2, 5, 10, 20, 30];
   static const _maxAttempts = 30;
 
@@ -156,6 +167,10 @@ class TerminalSession extends ChangeNotifier {
         core.resize(sessionId: field0, cols: terminal.viewWidth, rows: terminal.viewHeight);
         state.sessionStarted(this);
         _setStatus(null);
+        if (!_firstStartDone) {
+          _firstStartDone = true;
+          _afterFirstStart(field0);
+        }
       case SessionEventDto_Output(:final field0):
         _output.add(field0);
       case SessionEventDto_Exit(:final field0):
@@ -171,6 +186,53 @@ class TerminalSession extends ChangeNotifier {
         } else if (!_maybeReconnect(field0)) {
           _closed(field0);
         }
+    }
+  }
+
+  Future<void> _afterFirstStart(int id) async {
+    if (_host.healthCard == true) unawaited(refreshHealth());
+    await _runOnConnectSnippets(id);
+  }
+
+  /// Fetches the health card (separate channel; nothing typed into the shell).
+  Future<void> refreshHealth() async {
+    final id = sessionId;
+    if (id == null) return;
+    healthLoading = true;
+    healthError = null;
+    healthDismissed = false;
+    notifyListeners();
+    try {
+      health = await core.hostHealth(sessionId: id);
+    } catch (e) {
+      healthError = '$e';
+    }
+    healthLoading = false;
+    notifyListeners();
+  }
+
+  /// Runs the host's run-on-connect snippets, asking first for any this
+  /// device hasn't approved in its current form. Not for "Keep session
+  /// running" hosts: the server session keeps its state, and a tab that
+  /// picks it up again shouldn't type the commands a second time. Snippets
+  /// with {{values}} are never run by themselves.
+  Future<void> _runOnConnectSnippets(int id) async {
+    if (persistent) return;
+    final approvals = OnConnectApprovals(state);
+    final label = _host.label.isEmpty ? _host.address : _host.label;
+    for (final snip in core.onConnectSnippets(hostId: _host.id)) {
+      if (snip.params.isNotEmpty) continue;
+      if (!approvals.approved(snip)) {
+        final ctx = _ctx;
+        if (ctx == null || !ctx.mounted) return;
+        final choice = await askOnConnect(ctx, snip, label);
+        if (choice == OnConnectChoice.skip) continue;
+        if (choice == OnConnectChoice.always) await approvals.approve(snip);
+      }
+      if (sessionId != id) return; // dropped while asking
+      final body = snip.body.replaceAll('\r\n', '\n').trimRight().replaceAll('\n', '\r');
+      send(Uint8List.fromList(utf8.encode('$body\r')), mirror: false); // never broadcast
+      core.auditSnippetRun(hostId: _host.id, snippetName: snip.name.isEmpty ? snip.body : snip.name);
     }
   }
 

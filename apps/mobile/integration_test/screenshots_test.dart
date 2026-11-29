@@ -25,8 +25,10 @@ import 'package:integration_test/integration_test.dart';
 import 'package:myterm/main.dart';
 import 'package:myterm/src/app_state.dart';
 import 'package:myterm/src/native.dart';
+import 'package:myterm/src/snippets.dart';
 import 'package:myterm/src/rust/api.dart';
 import 'package:myterm/src/screens/hosts_screen.dart';
+import 'package:myterm/src/screens/snippets_screen.dart';
 import 'package:myterm/src/screens/sync_screen.dart' show DevicesScreen;
 import 'package:myterm/src/screens/terminal_screen.dart';
 import 'package:myterm/src/terminal_session.dart';
@@ -98,7 +100,7 @@ Future<void> run(WidgetTester t, TerminalSession s, String command) async {
 }
 
 HostDto host(String label, String address, String user,
-        {List<String> tags = const [], String? os, List<String> via = const [], bool cert = false, bool keep = false}) =>
+        {List<String> tags = const [], String? os, List<String> via = const [], bool cert = false, bool keep = false, bool? health}) =>
     HostDto(
       id: AppState.newId(),
       label: label,
@@ -116,6 +118,7 @@ HostDto host(String label, String address, String user,
       jumpChain: via,
       useCertificate: cert,
       persistent: keep,
+      healthCard: health,
     );
 
 /// Connects to [h] (stored password), trusts its host key, and returns the
@@ -158,7 +161,7 @@ void main() {
     await settle(t, 2500); // the "biometric unlock unavailable" note goes
 
     // ------------------------------------------------ demo vault
-    final server1 = host('server1', sshHost, 'demo', tags: ['web'], os: 'ubuntu');
+    final server1 = host('server1', sshHost, 'demo', tags: ['web'], os: 'ubuntu', health: phone ? true : null);
     final server2 = host('server2', sshHost, 'ops', tags: ['web'], os: 'ubuntu');
     final gateway = host('gateway', '203.0.113.10', 'demo', tags: ['edge']);
     final nas = host('nas', '198.51.100.10', 'demo', tags: ['storage'], via: [gateway.id], cert: true, keep: true);
@@ -169,8 +172,13 @@ void main() {
     for (final h in [server1, server2]) {
       await state.saveHostPassword(h, Uint8List.fromList(utf8.encode(demoPassword)));
     }
-    await state.core.upsertSnippet(id: AppState.newId(), name: 'Disk space', body: 'df -h /');
-    await state.core.upsertSnippet(id: AppState.newId(), name: 'Follow the system log', body: 'journalctl -f');
+    await state.core.upsertSnippet(
+        snippet: newSnippet(id: AppState.newId(), name: 'Disk space', body: 'df -h /', folder: 'checks'));
+    await state.core.upsertSnippet(
+        snippet: newSnippet(id: AppState.newId(), name: 'Follow the system log', body: 'journalctl -f', folder: 'logs'));
+    await state.core.upsertSnippet(
+        snippet: newSnippet(
+            id: AppState.newId(), name: 'Restart web', body: 'sudo systemctl restart nginx', hostIds: [server1.id, server2.id]));
     state.deviceName = phone ? 'Phone' : 'Desktop PC';
     await state.save(syncAfter: false);
 
@@ -202,11 +210,19 @@ void main() {
     if (phone) {
       await push(t, HostEditScreen(state: state, host: nas));
       await shot(t, 'host-edit');
+      // The form's own list (not a text field's scrollable).
       await t.scrollUntilVisible(find.text('Sign in with MyTerm certificate'), 200,
-          scrollable: find.byType(Scrollable).last);
+          scrollable: find.ancestor(of: find.text('Label'), matching: find.byType(Scrollable)).first);
       await shot(t, 'host-edit-options');
     }
     await home(t);
+
+    // ------------------------------------------------ snippet library
+    if (phone) {
+      await push(t, SnippetsScreen(state: state));
+      await shot(t, 'snippets');
+      await home(t);
+    }
 
     // ------------------------------------------------ devices (real server)
     await push(t, DevicesScreen(state: state));
@@ -229,6 +245,14 @@ void main() {
       await shot(t, 'terminal');
       type(s1, '\x15'); // Ctrl-U: clear the typed line
       await settle(t, 600);
+      // Find in scrollback.
+      await t.tap(find.byTooltip('Find in scrollback (Ctrl+Shift+F)'));
+      await settle(t);
+      await t.enterText(find.byType(TextField).first, 'ssh');
+      await settle(t, 1200);
+      await shot(t, 'search');
+      await t.tap(find.byTooltip('Close').first);
+      await settle(t);
     } else {
       // A second host, side by side.
       // Same SSH server as server1 here, so its host key is already trusted.

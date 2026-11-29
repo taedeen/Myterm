@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app_state.dart';
+import '../native.dart';
 import '../sync_service.dart';
 
 /// Settings card: sync status, or the way into setup.
@@ -558,7 +559,7 @@ class CertificateCard extends StatelessWidget {
         ),
         actions: [
           TextButton(
-            onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+            onPressed: () => Native.copyText(text),
             child: const Text('Copy'),
           ),
           FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),

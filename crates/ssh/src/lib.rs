@@ -41,6 +41,8 @@ pub enum SshError {
     Key(String),
     #[error("no target to connect to")]
     NoTarget,
+    #[error("timed out")]
+    Timeout,
 }
 
 /// A hardware-backed P-256 key implemented in native code (Android Keystore,
@@ -128,9 +130,46 @@ enum Command {
 #[derive(Clone)]
 pub struct ShellHandle {
     tx: mpsc::UnboundedSender<Command>,
+    /// The connection to the target (last hop), for extra channels.
+    conn: Arc<Handle<Verifier>>,
 }
 
 impl ShellHandle {
+    /// Runs `command` on its own channel of this connection, without a PTY:
+    /// nothing is typed into the shell, so it stays out of its history.
+    /// Returns the exit status and up to `max_output` bytes of output; gives
+    /// up after `timeout`.
+    pub async fn exec(
+        &self,
+        command: &str,
+        max_output: usize,
+        timeout: std::time::Duration,
+    ) -> Result<(Option<u32>, Vec<u8>), SshError> {
+        let run = async {
+            let mut channel = self.conn.channel_open_session().await?;
+            channel.exec(true, command.as_bytes()).await?;
+            let mut out = Vec::new();
+            let mut status = None;
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        let room = max_output.saturating_sub(out.len());
+                        out.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                    ChannelMsg::ExtendedData { data, .. } => {
+                        let room = max_output.saturating_sub(out.len());
+                        out.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            Ok::<_, SshError>((status, out))
+        };
+        tokio::time::timeout(timeout, run).await.map_err(|_| SshError::Timeout)?
+    }
+
     pub fn resize(&self, cols: u32, rows: u32) {
         let _ = self.tx.send(Command::Resize(cols, rows));
     }
@@ -319,7 +358,7 @@ pub async fn open_shell(
     let known = Arc::new(Mutex::new(opts.known_hosts));
     let newly_approved = Arc::new(Mutex::new(Vec::new()));
 
-    let mut handles: Vec<Handle<Verifier>> = Vec::new();
+    let mut handles: Vec<Arc<Handle<Verifier>>> = Vec::new();
     for (i, t) in opts.chain.iter().enumerate() {
         let rejection = Arc::new(Mutex::new(None));
         let verifier = Verifier {
@@ -350,10 +389,10 @@ pub async fn open_shell(
             }
         };
         authenticate(&mut handle, t).await?;
-        handles.push(handle);
+        handles.push(Arc::new(handle));
     }
 
-    let last = handles.last().expect("at least one hop");
+    let last = handles.last().expect("at least one hop").clone();
     let mut channel = last.channel_open_session().await?;
     channel.request_pty(true, &opts.term, opts.cols, opts.rows, 0, 0, &[]).await?;
     match &opts.command {
@@ -404,7 +443,7 @@ pub async fn open_shell(
     });
 
     let approved = newly_approved.lock().await.clone();
-    Ok((ShellHandle { tx }, approved))
+    Ok((ShellHandle { tx, conn: last }, approved))
 }
 
 /// A new Ed25519 key for SSH certificates: (OpenSSH private key, public key line).
