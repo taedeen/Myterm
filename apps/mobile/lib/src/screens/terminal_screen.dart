@@ -273,7 +273,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     final text = s.terminal.buffer.getText(sel).trimRight();
     if (clear) terminalController.clearSelection();
     if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
+    await Native.copyText(text);
     _toast('Copied ${text.length} characters');
   }
 

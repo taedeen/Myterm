@@ -116,6 +116,21 @@ class Native {
     return await _ch.invokeMethod<bool>('confirmUser', {'title': title}) ?? false;
   }
 
+  /// Puts text on the clipboard. On Android this goes through the native
+  /// ClipboardManager with a "MyTerm" label: Gboard didn't add copies made with
+  /// Flutter's Clipboard.setData to its clipboard history.
+  static Future<void> copyText(String text) async {
+    if (_android) {
+      try {
+        await _ch.invokeMethod('copyText', {'text': text});
+        return;
+      } on PlatformException {
+        // Fall back to Flutter's copy below.
+      }
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+  }
+
   /// FLAG_SECURE: blocks screenshots and screen recording of vault screens.
   static Future<void> setSecureWindow(bool secure) async {
     if (_android) await _ch.invokeMethod('setSecure', {'secure': secure});

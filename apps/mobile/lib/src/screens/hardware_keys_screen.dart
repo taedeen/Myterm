@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app_state.dart';
 import '../native.dart';
@@ -79,7 +78,7 @@ class _HardwareKeysScreenState extends State<HardwareKeysScreen> {
           Row(children: [
             FilledButton.icon(
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: line));
+                Native.copyText(line);
                 Navigator.pop(ctx);
               },
               icon: const Icon(Icons.copy),

@@ -1,5 +1,8 @@
 package dev.myterm.myterm
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.WindowManager
 import androidx.biometric.BiometricPrompt
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -80,6 +83,15 @@ class MainActivity : FlutterFragmentActivity() {
                         } else {
                             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                         }
+                        result.success(null)
+                    }
+
+                    // Copies with a real label (Flutter's own copy is labelled
+                    // "text label?"), so keyboards' clipboard history keeps it.
+                    "copyText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("MyTerm", text))
                         result.success(null)
                     }
 

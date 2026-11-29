@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Android: copied text now shows up in the keyboard's clipboard history
+  (Gboard). Copies go through Android's clipboard directly, labelled MyTerm.
+
 ## 0.5.2
 
 - Selecting text: drag past the top or bottom of the terminal and it scrolls,
