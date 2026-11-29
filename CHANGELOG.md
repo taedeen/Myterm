@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.3
 
 - Phone key bar: **ctrl** now waits for the next key. Tap it (it lights up),
   then press C on the keyboard for Ctrl+C, X for Ctrl+X, and so on; it
