@@ -17,5 +17,5 @@ The phone app needs Android 11 (API 30) or later, for per-use Keystore authentic
 
 ## Status
 
-Version 0.6.0 (see [CHANGELOG.md](CHANGELOG.md)).
+Version 0.6.1 (see [CHANGELOG.md](CHANGELOG.md)).
 

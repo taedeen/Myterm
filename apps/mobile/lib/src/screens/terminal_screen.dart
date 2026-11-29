@@ -4,7 +4,7 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton, kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
@@ -1124,9 +1124,11 @@ class TerminalPaneState extends State<TerminalPane> {
     }
   }
 
-  void _tapUp(TapUpDetails _, CellOffset cell) {
+  void _tapAt(Offset local) {
     final onLink = widget.onLink;
-    if (onLink == null || widget.controller.selection != null) return;
+    final render = _view.currentState?.renderTerminal;
+    if (onLink == null || render == null || widget.controller.selection != null) return;
+    final cell = render.getCellOffset(local);
     final buffer = widget.terminal.buffer;
     if (cell.y >= buffer.lines.length) return;
     final url = linkAt(BufferGrid(buffer), Cell(cell.y, cell.x));
@@ -1181,7 +1183,18 @@ class TerminalPaneState extends State<TerminalPane> {
     if (_down && widget.controller.selection != null) _selecting = true;
   }
 
+  // A tap (no drag, short, no selection before it) may open a link. xterm's
+  // own onTapUp is never called in xterm 4.0.0, so taps are read here.
+  Offset _downAt = Offset.zero;
+  DateTime _downTime = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _hadSelection = false;
+  bool _primary = false;
+
   void _pointerDown(PointerDownEvent e) {
+    _downAt = e.localPosition;
+    _downTime = DateTime.now();
+    _hadSelection = widget.controller.selection != null;
+    _primary = e.buttons == kPrimaryButton;
     _down = true;
     _selecting = false;
     _base = null;
@@ -1205,7 +1218,14 @@ class TerminalPaneState extends State<TerminalPane> {
     }
   }
 
-  void _pointerUp(PointerEvent _) {
+  void _pointerUp(PointerEvent e) {
+    final tap = e is PointerUpEvent &&
+        _primary &&
+        !_hadSelection &&
+        !_selecting &&
+        (e.localPosition - _downAt).distance < kTouchSlop &&
+        DateTime.now().difference(_downTime) < const Duration(milliseconds: 500);
+    if (tap) _tapAt(e.localPosition);
     _down = false;
     _selecting = false;
     _base = null;
@@ -1285,7 +1305,6 @@ class TerminalPaneState extends State<TerminalPane> {
           autofocus: widget.autofocus,
           focusNode: widget.focusNode,
           onSecondaryTapDown: onRightClick == null ? null : (_, __) => onRightClick(),
-          onTapUp: _tapUp,
           backgroundOpacity: 0,
           theme: TerminalThemes.defaultTheme,
           textStyle: widget.style,
