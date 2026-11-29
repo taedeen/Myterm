@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Selecting text: drag past the top or bottom of the terminal and it scrolls,
+  extending the selection beyond one screen (phone long-press and Windows
+  mouse drag).
+
 ## 0.5.1
 
 **Security update.** The SSH library (russh) is updated from 0.54 to 0.65.2,
