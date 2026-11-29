@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
@@ -761,7 +762,7 @@ class TextSizeControl extends StatelessWidget {
 
 /// The terminal itself plus the Copy button shown while text is selected.
 /// Fills all the space it is given (integration_test/terminal_layout_test.dart).
-class TerminalPane extends StatelessWidget {
+class TerminalPane extends StatefulWidget {
   const TerminalPane({
     super.key,
     required this.terminal,
@@ -804,21 +805,161 @@ class TerminalPane extends StatelessWidget {
   }
 
   @override
+  State<TerminalPane> createState() => _TerminalPaneState();
+}
+
+/// Selecting past the top or bottom edge scrolls the terminal and keeps
+/// extending the selection, so more than one screen can be selected (xterm's
+/// own long-press and drag selection stop at the visible page).
+class _TerminalPaneState extends State<TerminalPane> {
+  final _view = GlobalKey<TerminalViewState>();
+  final _scroll = ScrollController();
+
+  /// A finger or mouse button is down, and the selection changed since.
+  bool _down = false;
+  bool _selecting = false;
+  Offset _pointer = Offset.zero;
+  Timer? _autoScroll;
+  int _direction = 0;
+
+  /// The fixed end of the selection once auto-scroll has taken over; null
+  /// while xterm's own gesture handling is in charge.
+  CellOffset? _base;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_selectionChanged);
+  }
+
+  @override
+  void didUpdateWidget(TerminalPane old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(_selectionChanged);
+      widget.controller.addListener(_selectionChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_selectionChanged);
+    _autoScroll?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _selectionChanged() {
+    if (_down && widget.controller.selection != null) _selecting = true;
+  }
+
+  void _pointerDown(PointerDownEvent e) {
+    _down = true;
+    _selecting = false;
+    _base = null;
+    _pointer = e.localPosition;
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    _pointer = e.localPosition;
+    if (!_selecting) return;
+    // Once auto-scroll has run, xterm's own handler (which gets this event
+    // after us) re-anchors the selection at the old screen position; put our
+    // range back once it has.
+    if (_base != null) scheduleMicrotask(() => _extendTo(_pointer));
+    final height = context.size?.height ?? 0;
+    final edge = _edgeZone();
+    final dir = _pointer.dy < edge ? -1 : (_pointer.dy > height - edge ? 1 : 0);
+    if (dir != _direction) {
+      _direction = dir;
+      _autoScroll?.cancel();
+      _autoScroll = dir == 0 ? null : Timer.periodic(const Duration(milliseconds: 50), (_) => _tick());
+    }
+  }
+
+  void _pointerUp(PointerEvent _) {
+    _down = false;
+    _selecting = false;
+    _base = null;
+    _direction = 0;
+    _autoScroll?.cancel();
+    _autoScroll = null;
+  }
+
+  double _edgeZone() {
+    final render = _view.currentState?.renderTerminal;
+    final line = render?.lineHeight ?? 16;
+    return (line * 1.5).clamp(24.0, 64.0);
+  }
+
+  void _tick() {
+    final render = _view.currentState?.renderTerminal;
+    if (render == null || !_scroll.hasClients || widget.controller.selection == null) return;
+    final position = _scroll.position;
+    // Faster right at the edge.
+    final height = context.size?.height ?? 0;
+    final depth = _direction < 0 ? _pointer.dy : height - _pointer.dy;
+    final lines = depth < 8 ? 3 : 1;
+    final target = (position.pixels + _direction * lines * render.lineHeight)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if (_base == null) {
+      // Take over: keep the end of the selection away from the finger fixed.
+      final sel = widget.controller.selection!;
+      final here = render.getCellOffset(_pointer);
+      final toBegin = (here.y - sel.begin.y).abs() * 1000 + (here.x - sel.begin.x).abs();
+      final toEnd = (here.y - sel.end.y).abs() * 1000 + (here.x - sel.end.x).abs();
+      _base = toBegin >= toEnd ? sel.begin : sel.end;
+    }
+    if (target != position.pixels) _scroll.jumpTo(target);
+    _extendTo(_pointer);
+  }
+
+  /// Selects from [_base] to the cell under [local].
+  void _extendTo(Offset local) {
+    final render = _view.currentState?.renderTerminal;
+    final base = _base;
+    if (render == null || base == null) return;
+    var extent = render.getCellOffset(local);
+    // Include the cell under the finger, as xterm does when dragging forward.
+    if (extent.y > base.y || (extent.y == base.y && extent.x >= base.x)) {
+      extent = CellOffset(extent.x + 1, extent.y);
+    }
+    final buffer = widget.terminal.buffer;
+    widget.controller.setSelection(
+      buffer.createAnchorFromOffset(base),
+      buffer.createAnchorFromOffset(extent),
+      mode: SelectionMode.line,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final terminal = widget.terminal;
+    final controller = widget.controller;
+    final onRightClick = widget.onRightClick;
+    final onKey = widget.onKey;
+    final onCopy = widget.onCopy;
     // StackFit.expand: the Stack takes the full size it is offered. With the
     // default (loose) fit it sized itself to its one unpositioned child, an
     // empty 0x0 placeholder, so on Windows the terminal got zero width and
     // drew a single centred column.
     return Stack(fit: StackFit.expand, children: [
-      TerminalView(
+      Listener(
+        onPointerDown: _pointerDown,
+        onPointerMove: _pointerMove,
+        onPointerUp: _pointerUp,
+        onPointerCancel: _pointerUp,
+        child: TerminalView(
           terminal,
+          key: _view,
           controller: controller,
-          autofocus: autofocus,
-          focusNode: focusNode,
-          onSecondaryTapDown: onRightClick == null ? null : (_, __) => onRightClick!(),
+          scrollController: _scroll,
+          autofocus: widget.autofocus,
+          focusNode: widget.focusNode,
+          onSecondaryTapDown: onRightClick == null ? null : (_, __) => onRightClick(),
           backgroundOpacity: 0,
           theme: TerminalThemes.defaultTheme,
-          textStyle: style,
+          textStyle: widget.style,
           // The size setting is the only scale, whatever the OS text size is.
           textScaler: TextScaler.noScaling,
           // Windows: xterm's text-input client can't attach to the window
@@ -826,11 +967,12 @@ class TerminalPane extends StatelessWidget {
           // keys like Enter worked. Read characters from key events instead.
           hardwareKeyboardOnly: Platform.isWindows,
           onKeyEvent: (_, event) {
-            final r = _zoomKey(event);
+            final r = widget._zoomKey(event);
             if (r != KeyEventResult.ignored) return r;
             return onKey?.call(event) ?? KeyEventResult.ignored;
           },
         ),
+      ),
       // Long-press (or drag) selects text; then offer Copy.
       Positioned(
         top: 8,
