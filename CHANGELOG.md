@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3
+
+- Phone key bar: **ctrl** now waits for the next key. Tap it (it lights up),
+  then press C on the keyboard for Ctrl+C, X for Ctrl+X, and so on; it
+  also works with the bar's own keys (ctrl then ← jumps a word). Tap it
+  again to cancel. Before, it always sent Ctrl+C.
+
 ## 0.6.2
 
 - Phone key bar: holding an arrow key keeps it moving, like a hardware

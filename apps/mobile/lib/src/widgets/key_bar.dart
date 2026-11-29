@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../rust/api.dart';
+import '../key_ctrl.dart';
 import 'repeat_key.dart';
 
 /// Swipeable rows of extra keys above the keyboard (spec 3.5 A).
@@ -13,12 +14,16 @@ class KeyBar extends StatefulWidget {
     required this.onBytes,
     required this.onSnippet,
     required this.onTypePassword,
+    required this.ctrl,
   });
 
   final KeybarDto profile;
   final void Function(Uint8List bytes) onBytes;
   final void Function(String snippetId) onSnippet;
   final void Function(String? credentialId) onTypePassword;
+
+  /// The Ctrl modifier for the next key (a key labelled "ctrl" toggles it).
+  final ValueNotifier<bool> ctrl;
 
   @override
   State<KeyBar> createState() => _KeyBarState();
@@ -34,6 +39,10 @@ class _KeyBarState extends State<KeyBar> {
   }
 
   void _press(KeyDto key) {
+    if (isCtrlKey(key.label)) {
+      widget.ctrl.value = !widget.ctrl.value;
+      return;
+    }
     switch (key.action) {
       case KeyActionDto_Bytes(:final field0):
         widget.onBytes(field0);
@@ -60,12 +69,29 @@ class _KeyBarState extends State<KeyBar> {
               children: [
                 for (final key in row)
                   RepeatKey(
-                    repeat: switch (key.action) {
-                      KeyActionDto_Bytes(:final field0) => repeatsWhenHeld(field0),
-                      _ => false,
-                    },
+                    repeat: !isCtrlKey(key.label) &&
+                        switch (key.action) {
+                          KeyActionDto_Bytes(:final field0) => repeatsWhenHeld(field0),
+                          _ => false,
+                        },
                     onPress: () => _press(key),
-                    child: TextButton(
+                    child: isCtrlKey(key.label)
+                        ? ValueListenableBuilder<bool>(
+                            valueListenable: widget.ctrl,
+                            builder: (_, on, __) => TextButton(
+                              onPressed: () => _press(key),
+                              style: TextButton.styleFrom(
+                                foregroundColor: on ? const Color(0xFF1B1E2E) : green,
+                                backgroundColor: on ? green : null,
+                                minimumSize: const Size(30, 39),
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: Text(key.label, style: const TextStyle(fontSize: 15)),
+                            ),
+                          )
+                        : TextButton(
                       onPressed: () => _press(key),
                       style: TextButton.styleFrom(
                         foregroundColor: green,
