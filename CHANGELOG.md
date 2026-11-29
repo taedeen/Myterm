@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.2
 
 - Selecting text: drag past the top or bottom of the terminal and it scrolls,
   extending the selection beyond one screen (phone long-press and Windows
