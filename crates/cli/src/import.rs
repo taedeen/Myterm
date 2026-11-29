@@ -97,6 +97,7 @@ pub fn apply(engine: &myterm_ffi::api::MyTerm, entries: &[Entry]) -> Result<(usi
             jump_chain: jump.map(|j| vec![j]).unwrap_or_else(|| old.map(|h| h.jump_chain.clone()).unwrap_or_default()),
             use_certificate: old.and_then(|h| h.use_certificate),
             persistent: old.and_then(|h| h.persistent),
+            health_card: old.and_then(|h| h.health_card),
         };
         engine.upsert_host(host)?;
         if old.is_some() {

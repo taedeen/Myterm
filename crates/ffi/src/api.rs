@@ -16,6 +16,7 @@ use flutter_rust_bridge::DartFnFuture;
 use myterm_core::audit::{AuditKind, AuditLog};
 use myterm_core::codec;
 use myterm_core::completion::{self, CompletionInput, Snippet};
+use myterm_core::health;
 use myterm_core::history::{HistoryStore, RecordContext};
 use myterm_core::inject::{ConfirmPolicy, CredentialMeta, InjectDecision, Refusal, SecretBuf};
 use myterm_core::keybar::{self, KeyAction};
@@ -67,6 +68,18 @@ pub struct HostDto {
     /// Keep the shell running on the server in tmux and reattach to it
     /// (including after a dropped connection, and from other devices).
     pub persistent: Option<bool>,
+    /// Show the health card (uptime, load, disk, updates) on connect.
+    pub health_card: Option<bool>,
+}
+
+/// The host health card (see `myterm_core::health`).
+pub struct HealthDto {
+    pub uptime: Option<String>,
+    pub load: Option<Vec<f32>>,
+    pub disk_used_percent: Option<u8>,
+    /// e.g. "18 GB"
+    pub disk_free: Option<String>,
+    pub updates: Option<u32>,
 }
 
 /// This device's SSH certificate (see `ssh_certificate`).
@@ -113,6 +126,15 @@ pub struct SnippetDto {
     pub name: String,
     pub body: String,
     pub params: Vec<String>,
+    /// Folder in the library ("" = top level); `/` nests.
+    pub folder: String,
+    /// Hosts it belongs to; empty = every host.
+    pub host_ids: Vec<String>,
+    /// Run when a session to one of its hosts connects.
+    pub on_connect: bool,
+    /// SHA-256 of the body: a device's approval of a run-on-connect snippet
+    /// is for this exact text.
+    pub fingerprint: String,
 }
 
 pub enum KeyActionDto {
@@ -388,6 +410,7 @@ impl State {
             jump_chain: f("jump_chain").split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
             use_certificate: bool_field(&f("use_certificate")),
             persistent: bool_field(&f("persistent")),
+            health_card: bool_field(&f("health_card")),
         })
     }
 
@@ -467,7 +490,14 @@ impl State {
     fn snippets(&self) -> Vec<Snippet> {
         self.ids_of(K_SNIPPET)
             .into_iter()
-            .map(|id| Snippet { name: self.field(&id, "name"), body: self.field(&id, "body"), id })
+            .map(|id| Snippet {
+                name: self.field(&id, "name"),
+                body: self.field(&id, "body"),
+                folder: self.field(&id, "folder"),
+                host_ids: self.field(&id, "hosts").split(',').filter(|t| !t.is_empty()).map(str::to_string).collect(),
+                on_connect: bool_field(&self.field(&id, "on_connect")).unwrap_or(false),
+                id,
+            })
             .collect()
     }
 }
@@ -885,6 +915,7 @@ impl MyTerm {
             ("jump_chain", host.jump_chain.join(",")),
             ("use_certificate", bool_str(host.use_certificate).into()),
             ("persistent", bool_str(host.persistent).into()),
+            ("health_card", bool_str(host.health_card).into()),
         ];
         for (name, value) in fields {
             if st.vault.get(&id, name).map(|v| s(&v) != value).unwrap_or(true) {
@@ -998,21 +1029,75 @@ impl MyTerm {
 
     // ----- snippets and key bar
 
-    pub fn upsert_snippet(&self, id: String, name: String, body: String) -> anyhow::Result<()> {
+    /// Saves a snippet. Each field is its own synced record, so devices on an
+    /// older version keep the folder, hosts and run-on-connect setting when
+    /// they edit the name or body.
+    pub fn upsert_snippet(&self, snippet: SnippetDto) -> anyhow::Result<()> {
         let mut st = self.st();
         let t = now();
-        st.vault.put(K_SNIPPET, &id, "name", name.as_bytes(), t)?;
-        st.vault.put(K_SNIPPET, &id, "body", body.as_bytes(), t)?;
+        let id = snippet.id.clone();
+        let fields: Vec<(&str, String)> = vec![
+            ("name", snippet.name),
+            ("body", snippet.body),
+            ("folder", snippet.folder.trim().trim_matches('/').to_string()),
+            ("hosts", snippet.host_ids.join(",")),
+            ("on_connect", if snippet.on_connect { "1".into() } else { String::new() }),
+        ];
+        for (name, value) in fields {
+            if st.vault.get(&id, name).map(|v| s(&v) != value).unwrap_or(true) {
+                st.vault.put(K_SNIPPET, &id, name, value.as_bytes(), t)?;
+            }
+        }
         Ok(())
+    }
+
+    pub fn delete_snippet(&self, snippet_id: String) -> anyhow::Result<()> {
+        Ok(self.st().vault.delete(&snippet_id, now())?)
     }
 
     #[frb(sync)]
     pub fn list_snippets(&self) -> Vec<SnippetDto> {
+        let mut out: Vec<SnippetDto> = self.st().snippets().into_iter().map(snippet_dto).collect();
+        out.sort_by(|a, b| (a.folder.to_lowercase(), a.name.to_lowercase()).cmp(&(b.folder.to_lowercase(), b.name.to_lowercase())));
+        out
+    }
+
+    /// The snippets to run when a session to this host connects.
+    #[frb(sync)]
+    pub fn on_connect_snippets(&self, host_id: String) -> Vec<SnippetDto> {
         self.st()
             .snippets()
             .into_iter()
-            .map(|s| SnippetDto { params: s.params(), id: s.id, name: s.name, body: s.body })
+            .filter(|s| s.on_connect && s.applies_to(&host_id) && !s.body.trim().is_empty())
+            .map(snippet_dto)
             .collect()
+    }
+
+    /// Records that a run-on-connect snippet ran in a session.
+    #[frb(sync)]
+    pub fn audit_snippet_run(&self, host_id: String, snippet_name: String) {
+        self.st().audit.append(now(), AuditKind::SnippetRun, Some(&host_id), None, &snippet_name);
+    }
+
+    /// Runs the health check on its own channel of this session's connection
+    /// (nothing is typed into the shell) and reads the result.
+    pub async fn host_health(&self, session_id: u32) -> anyhow::Result<HealthDto> {
+        let handle = {
+            let mut st = self.st();
+            let live = st.sessions.get_mut(&session_id).ok_or_else(|| anyhow::anyhow!("no session"))?;
+            live.session.channel_mut().clone()
+        };
+        let (_, out) = rt()
+            .spawn(async move { handle.exec(health::CHECK, 16 * 1024, std::time::Duration::from_secs(20)).await })
+            .await??;
+        let h = health::parse(&String::from_utf8_lossy(&out));
+        Ok(HealthDto {
+            uptime: h.uptime,
+            load: h.load.map(|l| l.to_vec()),
+            disk_used_percent: h.disk_used_percent,
+            disk_free: h.disk_free_bytes.map(health::human_bytes),
+            updates: h.updates,
+        })
     }
 
     #[frb(sync)]
@@ -1317,7 +1402,9 @@ impl MyTerm {
             }
         }
         let input = CompletionInput { host_id: &host_id, related_hosts: &related, line: &line, now: now(), limit: limit as usize };
-        completion::suggest(&input, &st.snippets(), &st.history, completion::BUILTIN_SPECS, None)
+        // Only this host's snippets (and those for every host).
+        let snippets: Vec<Snippet> = st.snippets().into_iter().filter(|s| s.applies_to(&host_id)).collect();
+        completion::suggest(&input, &snippets, &st.history, completion::BUILTIN_SPECS, None)
             .into_iter()
             .map(|s| SuggestionDto {
                 line: s.line,
@@ -1426,6 +1513,19 @@ impl MyTerm {
     /// Records a sync outcome in the audit log (counts and errors only).
     pub fn audit_sync(&self, detail: String) {
         self.st().audit.append(now(), AuditKind::Sync, None, None, &detail);
+    }
+}
+
+fn snippet_dto(s: Snippet) -> SnippetDto {
+    SnippetDto {
+        params: s.params(),
+        fingerprint: myterm_core::sha256::hex(s.body.as_bytes()),
+        id: s.id,
+        name: s.name,
+        body: s.body,
+        folder: s.folder,
+        host_ids: s.host_ids,
+        on_connect: s.on_connect,
     }
 }
 

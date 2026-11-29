@@ -352,6 +352,7 @@ class AppState extends ChangeNotifier {
         jumpChain: h.jumpChain,
         useCertificate: h.useCertificate,
         persistent: h.persistent,
+        healthCard: h.healthCard,
       );
 
   /// Saves [password] to the Keychain as [host]'s login password and links it

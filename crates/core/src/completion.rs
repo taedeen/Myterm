@@ -10,15 +10,27 @@ use std::collections::HashMap;
 use crate::history::HistoryStore;
 use crate::Id;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snippet {
     pub id: Id,
     pub name: String,
     /// Body; may contain `{{param}}` placeholders.
     pub body: String,
+    /// Folder in the snippet library ("" = top level). `/` nests folders.
+    pub folder: String,
+    /// Hosts this snippet belongs to; empty = every host.
+    pub host_ids: Vec<Id>,
+    /// Run when a session to one of its hosts connects (each device asks
+    /// before running a new or changed one).
+    pub on_connect: bool,
 }
 
 impl Snippet {
+    /// True if the snippet is offered on (and, with `on_connect`, run for) this host.
+    pub fn applies_to(&self, host_id: &str) -> bool {
+        self.host_ids.is_empty() || self.host_ids.iter().any(|h| h == host_id)
+    }
+
     /// Parameter names in order of first appearance.
     pub fn params(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -209,7 +221,7 @@ mod tests {
 
     #[test]
     fn ranks_snippet_then_host_then_related_then_spec() {
-        let snippets = vec![Snippet { id: "s1".into(), name: "restart jam".into(), body: "docker restart myjam".into() }];
+        let snippets = vec![Snippet { id: "s1".into(), name: "restart jam".into(), body: "docker restart myjam".into(), ..Default::default() }];
         let related = vec!["web1".to_string()];
         let out = suggest(&input("docker ", &related), &snippets, &hist(), BUILTIN_SPECS, None);
         let order: Vec<(Source, &str)> = out.iter().map(|s| (s.source, s.line.as_str())).collect();
@@ -247,9 +259,17 @@ mod tests {
 
     #[test]
     fn snippet_params() {
-        let s = Snippet { id: "s".into(), name: "logs".into(), body: "docker logs -f {{container}} --tail {{ n }} {{container}}".into() };
+        let s = Snippet { id: "s".into(), name: "logs".into(), body: "docker logs -f {{container}} --tail {{ n }} {{container}}".into(), ..Default::default() };
         assert_eq!(s.params(), vec!["container", "n"]);
         let v = HashMap::from([("container".to_string(), "myjam".to_string())]);
         assert_eq!(s.render(&v), "docker logs -f myjam --tail {{ n }} myjam");
+    }
+
+    #[test]
+    fn snippets_apply_to_their_hosts() {
+        let all = Snippet { id: "a".into(), body: "uptime".into(), ..Default::default() };
+        let one = Snippet { id: "b".into(), body: "df -h".into(), host_ids: vec!["h1".into()], ..Default::default() };
+        assert!(all.applies_to("h1") && all.applies_to("h2"));
+        assert!(one.applies_to("h1") && !one.applies_to("h2"));
     }
 }

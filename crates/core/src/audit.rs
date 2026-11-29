@@ -17,6 +17,8 @@ pub enum AuditKind {
     DeviceRevoked,
     SettingChanged,
     Sync,
+    /// A snippet ran by itself: a host's run-on-connect snippet.
+    SnippetRun,
 }
 
 impl AuditKind {
@@ -31,6 +33,7 @@ impl AuditKind {
             AuditKind::DeviceRevoked => "device_revoked",
             AuditKind::SettingChanged => "setting_changed",
             AuditKind::Sync => "sync",
+            AuditKind::SnippetRun => "snippet_run",
         }
     }
 
@@ -45,6 +48,7 @@ impl AuditKind {
             "device_revoked" => AuditKind::DeviceRevoked,
             "setting_changed" => AuditKind::SettingChanged,
             "sync" => AuditKind::Sync,
+            "snippet_run" => AuditKind::SnippetRun,
             _ => return None,
         })
     }

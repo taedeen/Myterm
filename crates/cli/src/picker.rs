@@ -102,6 +102,7 @@ impl CloneDto for HostDto {
             jump_chain: self.jump_chain.clone(),
             use_certificate: self.use_certificate,
             persistent: self.persistent,
+            health_card: None,
         }
     }
 }

@@ -95,6 +95,24 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(null)
                     }
 
+                    // Opens an http(s) link from the terminal in the browser.
+                    // Dart only sends http and https links the user confirmed.
+                    "openUrl" -> {
+                        val uri = android.net.Uri.parse(call.argument<String>("url") ?: "")
+                        if (uri.scheme != "http" && uri.scheme != "https") {
+                            result.success(false)
+                        } else {
+                            try {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: android.content.ActivityNotFoundException) {
+                                result.success(false)
+                            }
+                        }
+                    }
+
                     "deviceModel" -> {
                         val maker = android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
                         val model = android.os.Build.MODEL
