@@ -681,9 +681,10 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
             KeyBar(
               profile: profile,
-              onBytes: s.send,
+              onBytes: s.sendKey,
               onSnippet: runSnippet,
               onTypePassword: typePassword,
+              ctrl: s.ctrl,
             ),
           ]),
         ),

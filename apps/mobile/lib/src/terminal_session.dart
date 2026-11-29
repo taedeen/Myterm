@@ -8,6 +8,7 @@ import 'package:xterm/xterm.dart';
 import 'app_state.dart';
 import 'native.dart';
 import 'rust/api.dart';
+import 'key_ctrl.dart';
 import 'snippets.dart';
 
 /// One SSH session and its terminal buffer.
@@ -19,7 +20,7 @@ import 'snippets.dart';
 class TerminalSession extends ChangeNotifier {
   TerminalSession({required this.state, required HostDto host}) : _host = host {
     _text = const Utf8Decoder(allowMalformed: true).bind(_output.stream).listen(terminal.write);
-    terminal.onOutput = (data) => send(Uint8List.fromList(utf8.encode(data)));
+    terminal.onOutput = (data) => sendKey(Uint8List.fromList(utf8.encode(data)));
     terminal.onResize = (w, h, pw, ph) {
       final id = sessionId;
       if (id != null) core.resize(sessionId: id, cols: w, rows: h);
@@ -234,6 +235,19 @@ class TerminalSession extends ChangeNotifier {
       send(Uint8List.fromList(utf8.encode('$body\r')), mirror: false); // never broadcast
       core.auditSnippetRun(hostId: _host.id, snippetName: snip.name.isEmpty ? snip.body : snip.name);
     }
+  }
+
+  /// The key bar's Ctrl: when on, the next key typed (on the keyboard or the
+  /// key bar) is sent with Ctrl, then it turns off.
+  final ctrl = ValueNotifier<bool>(false);
+
+  /// A key the user typed: applies a pending Ctrl.
+  void sendKey(Uint8List bytes) {
+    if (ctrl.value && bytes.isNotEmpty) {
+      ctrl.value = false;
+      bytes = Uint8List.fromList(withCtrl(bytes));
+    }
+    send(bytes);
   }
 
   bool _usesCertificate() {

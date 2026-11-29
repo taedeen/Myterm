@@ -318,7 +318,9 @@ up in autocomplete. `{{name}}` in a snippet asks for a value when it runs.
 *Phone: finding `ssh` in the scrollback (the current match in orange), and
 the snippet library with folders and a snippet for two hosts only.*
 
-**Key bar.** Basic by default (Settings → Default key bar); a host can have
+**Key bar.** Its **ctrl** key waits for the next key: tap it (it lights
+up), then press C on the keyboard for Ctrl+C, X for Ctrl+X, and so on.
+Arrows and Backspace repeat while held. Basic by default (Settings → Default key bar); a host can have
 its own.
 
 **Trusting hosts.** The first connection shows the server's key fingerprint;
