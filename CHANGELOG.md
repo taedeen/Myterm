@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - **Links in the terminal.** http and https links are highlighted; tap one
   (or click it on Windows) to see the full address, then open or copy it.

@@ -313,6 +313,11 @@ up in autocomplete. `{{name}}` in a snippet asks for a value when it runs.
   (the server session already has its state), or for snippets with
   `{{values}}`.
 
+![Phone: scrollback search with every match highlighted, and the snippet library with folders and host-specific snippets](images/phone-search.png)
+
+*Phone: finding `ssh` in the scrollback (the current match in orange), and
+the snippet library with folders and a snippet for two hosts only.*
+
 **Key bar.** Basic by default (Settings → Default key bar); a host can have
 its own.
 

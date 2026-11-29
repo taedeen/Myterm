@@ -220,7 +220,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             color: used >= 90 ? Colors.red.shade300 : (used >= 80 ? Colors.orange.shade300 : null));
       }
       if (h.updates != null) {
-        add(Icons.system_update_alt, h.updates == 0 ? 'Up to date' : '${h.updates} updates',
+        add(Icons.system_update_alt, h.updates == 0 ? 'Up to date' : '${h.updates} update${h.updates == 1 ? '' : 's'}',
             color: h.updates! > 0 ? Colors.lightBlue.shade200 : null);
       }
       if (parts.isEmpty) add(Icons.monitor_heart_outlined, 'No health details (the check needs a Linux or BSD shell)');
