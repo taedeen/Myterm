@@ -210,8 +210,9 @@ void main() {
     if (phone) {
       await push(t, HostEditScreen(state: state, host: nas));
       await shot(t, 'host-edit');
+      // The form's own list (not a text field's scrollable).
       await t.scrollUntilVisible(find.text('Sign in with MyTerm certificate'), 200,
-          scrollable: find.byType(Scrollable).last);
+          scrollable: find.ancestor(of: find.text('Label'), matching: find.byType(Scrollable)).first);
       await shot(t, 'host-edit-options');
     }
     await home(t);

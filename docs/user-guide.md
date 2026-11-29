@@ -260,6 +260,10 @@ autocomplete and the key bar do the typing.
   connection drops, MyTerm reconnects by itself and you're back where you
   were; tab 1 on the phone and tab 1 on the PC are the same session.
 - **Sign in with MyTerm certificate:** see [SSH certificates](#ssh-certificates).
+- **Health card:** when you connect, a strip above the terminal shows the
+  host's uptime, load, disk space on `/` and waiting package updates (apt,
+  dnf or apk), with a refresh button. It runs read-only commands on a
+  separate channel, so nothing is typed into your shell or its history.
 - Pull down on the list to sync now; a banner shows if sync is off or failing.
 
 ![Phone: the host list, and a host reached through a jump host with Keep session running and the certificate switched on](images/phone-hosts.png)
@@ -277,19 +281,37 @@ keeps its session running and signs in with a certificate.*
 | Autocomplete | Suggestions appear above the key bar from your history (shared across hosts and devices) and snippets, including combined `cd a/b`. Tap one to run it (Settings can make a tap only type it). With a keyboard: Tab / Shift+Tab to choose, Enter runs, Esc cancels |
 | Type the stored password | The key button on the key bar, at a password prompt |
 | Copy / paste | Select text then Copy; paste button. Windows: selecting copies, right-click pastes |
+| Links | http and https links are highlighted. Tap one to see the full address, then Open (in your browser) or Copy |
+| Find in scrollback | Search button, or Ctrl+Shift+F with a keyboard. Every match is highlighted; the arrows step from newest to oldest. The menu beside the box finds error lines (failed, refused, denied, ...) or IP addresses instead |
 | Text size | Aa button, Settings, or Ctrl + = / - / 0 |
 
 ![Phone: first connection asks to check the host key; then a session with an autocomplete suggestion above the session bar and key bar](images/phone-session.png)
 
 *Phone: the first connection asks you to check the host key. In the session,
-typing `sy` offers a command from your history; below it are the session
-tabs, the buttons (broadcast, split, text size, paste, new session) and the
-key bar.*
+the health card is at the top, and typing `sy` offers a command from your
+history; below it are the session tabs, the buttons (search, broadcast,
+split, text size, paste, new session) and the key bar.*
 
 ![Windows: two sessions side by side, with a snippet suggestion](images/windows-split.png)
 
 *Windows: split view with two hosts side by side. The focused pane has the
 green border; typing `df` there offers the Disk space snippet.*
+
+**Snippets** (Vault → Snippets) are commands you keep for reuse; they show
+up in autocomplete. `{{name}}` in a snippet asks for a value when it runs.
+
+- **Folder:** groups snippets in the library, e.g. `docker` or
+  `docker/logs`.
+- **Hosts:** pick hosts to offer a snippet only there; pick none for every
+  host.
+- **Run on connect:** types the snippet when a new tab to its hosts
+  connects, e.g. `cd /srv/app && git status`. Because snippets sync, each
+  device shows the snippet and asks before running it the first time, and
+  again whenever its text changes: **Skip**, **Run once**, or **Always on
+  this device**. Runs are recorded in the audit log and never go to other
+  sessions. It doesn't run on reconnects, on "Keep session running" hosts
+  (the server session already has its state), or for snippets with
+  `{{values}}`.
 
 **Key bar.** Basic by default (Settings → Default key bar); a host can have
 its own.
@@ -297,8 +319,8 @@ its own.
 **Trusting hosts.** The first connection shows the server's key fingerprint;
 check it before trusting. MyTerm warns if a trusted key ever changes.
 
-**Audit log** (Settings): connections, typed passwords, trusted keys and
-syncs, kept across restarts and tamper-evident.
+**Audit log** (Settings): connections, typed passwords, trusted keys,
+run-on-connect snippets and syncs, kept across restarts and tamper-evident.
 
 ## Everyday use on the Linux command line
 
