@@ -5,8 +5,8 @@ Ideas for MyTerm, grouped by area. ✅ = done (version), ⭐ = priority.
 ## Order (2026-11-29 review)
 
 Working faster and homelab, in stages: 0.6.0 links, scrollback search,
-snippet library, health card (done); 0.6.1 SFTP file browser; 0.6.2 session
-recording, Proxmox and network-scan import. Then: port forwarding, host key
+snippet library, health card (done; 0.6.1 fixed opening links); 0.6.2 SFTP
+file browser; 0.6.3 session recording, Proxmox and network-scan import. Then: port forwarding, host key
 alerts on every device, confirm before connect, FIDO2 keys, audit export,
 Wake-on-LAN, Android widget. Later: Home Assistant actions, TPM keys on
 Windows, iOS.

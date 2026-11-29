@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
 - Tapping or clicking a highlighted link now opens it (0.6.0 highlighted
   links but taps never reached them).
