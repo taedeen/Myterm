@@ -91,10 +91,11 @@ asks for a fingerprint, then signs:
 
 ```
 "myterm-job-approval-v1" || runner device id || job id || job fingerprint
+    || approved at || expires at
 ```
 
 and syncs a `job_approval` record (job id, fingerprint, approver device id,
-signature, time). The runner runs a job only if it holds a valid signature for
+approved at, expires at, signature). The runner runs a job only if it holds a valid signature for
 that exact fingerprint, from a pinned and not revoked approver. Because the
 signature covers the runner and the fingerprint, it can't be moved to another
 job, another runner or an edited version of the same job.
@@ -104,6 +105,19 @@ job, another runner or an edited version of the same job.
 - Removing a host from the job, or disabling it, needs no approval. Anything
   that widens it (a host or tag added, the command, schedule or runner changed)
   changes the fingerprint and needs a new one.
+- **Approvals expire after at most 96 hours.** The phone signs the expiry time
+  with the rest, and the runner refuses any approval whose expiry is more than
+  96 hours after its approval time, or has passed by its own clock. A shorter
+  time can be chosen when approving (1 h, 24 h, 96 h). So a job can't keep
+  running for weeks on an approval nobody remembers giving, and a stolen
+  approval is useless within four days.
+- **Renewing.** A recurring job needs approving again at least every 96 hours.
+  The phone shows **Approval expires in 12 h** for jobs due to run after their
+  approval ends, and one tap (with a fingerprint) renews every job of the same
+  runner that hasn't changed since it was last approved. A run that falls after
+  the approval has expired is recorded as **Not run: approval expired**, and
+  the failure alert says so.
+- Approvals made on the runner with `myterm jobs approve` expire the same way.
 - Each approval is written to the approver's and the runner's audit logs.
 - Hosts marked **Confirm before connect** (backlog) are never run on a schedule.
 
@@ -160,6 +174,4 @@ job, another runner or an edited version of the same job.
 - Should a snippet-based job follow snippet edits (re-approval on each change)
   or copy the command at approval time? Proposed: follow, so the fingerprint
   includes the snippet's body.
-- Should an approval expire (for example after 90 days, so long-forgotten jobs
-  stop until someone looks at them again)? Proposed: no expiry by default, with
-  an optional per-runner maximum age.
+- Decided: approvals expire after at most 96 hours.
