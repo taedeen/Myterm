@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.7.0
+
+Scheduled jobs, part one. **Not in this release:** the phone can't create,
+approve or view jobs yet (that's 0.7.1), and expiry warnings and alerts
+before an approval runs out come in 0.7.2. In 0.7.0 jobs are created with
+`myterm jobs` and approved on the runner itself.
+
+- **Scheduled jobs on a runner.** `myterm jobs add` runs a command or a
+  snippet on hosts or tags once (`--at`) or on a repeat (`--cron`, with a
+  time zone; clock changes handled). Jobs run on a *runner*: an always-on
+  Linux machine set up with `myterm runner join` and `myterm runner start`
+  (or as a systemd service, `myterm runner unit`). It's a device of its own
+  with certificates only, never the sync server.
+- **Nothing runs until approved on the runner.** `myterm runner approve`
+  shows exactly what will run, on which hosts (each by user, address and
+  jump path) and until when. One-off jobs can be approved for up to 96 hours,
+  repeating jobs for up to 365 days. A changed command, schedule or host
+  address needs approving again. Approvals and runs go in the audit log.
+- **Run history on every device.** `myterm jobs list`, `show` and `runs`
+  show each run's status and each host's output (the last 20 runs per job).
+  A run more than an hour late (runner off) is recorded as missed, not run
+  late; a killed runner never repeats a run.
+- **Alerts** on failure (or always) to an ntfy topic or a Home Assistant
+  webhook: `myterm runner webhook URL`. Output never leaves the vault.
+- **Broadcast later** in the apps: in the Broadcast sheet, **Send at…** types
+  one command into the ticked sessions in 1 minute to 24 hours, with a
+  countdown and Cancel. It's cancelled, not sent, if a session disconnects,
+  the group changes, or it can't be sent within 30 seconds of the time.
+- `myterm run` and jobs run commands without a terminal (no PTY, input
+  closed), so a command that prompts fails instead of hanging.
+
 ## 0.6.3
 
 - Phone key bar: **ctrl** now waits for the next key. Tap it (it lights up),
