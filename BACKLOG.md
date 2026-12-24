@@ -7,7 +7,8 @@ Ideas for MyTerm, grouped by area. ✅ = done (version), ⭐ = priority.
 Working faster and homelab, in stages: 0.6.0 links, scrollback search,
 snippet library, health card (done; 0.6.1 fixed opening links, 0.6.2 key
 repeat, 0.6.3 sticky ctrl); 0.6.4 SFTP file browser; 0.6.5 session
-recording, Proxmox and network-scan import. Then: port forwarding, host key
+recording, Proxmox and network-scan import. Then: port forwarding, scheduled
+broadcast, host key
 alerts on every device, confirm before connect, FIDO2 keys, audit export,
 Wake-on-LAN, Android widget. Later: Home Assistant actions, TPM keys on
 Windows, iOS.
@@ -33,6 +34,14 @@ Windows, iOS.
   Still to do: bare hostnames such as `example.com/path`, and OSC 8
   hyperlinks from `myterm` so other terminals make URLs clickable.
 - **Session recording** for replay and change records.
+- **Scheduled broadcast.** Run a command or snippet on chosen hosts or tags
+  at a set time or on a repeat (cron-style), without a terminal open: output
+  per host, a run history synced to every device, alerts on failure. Jobs run
+  on a runner device (`myterm` on an always-on Linux box with hosts and
+  certificates scope), never on the sync server, which can't read the vault.
+  Each runner approves a new or changed job before it runs; every run is
+  audit-logged. Also "broadcast later" in the apps (one-off, at a time, while
+  open). Design: docs/scheduled-broadcast.md.
 
 ## Security
 - ✅ 0.3.0 ⭐ **SSH certificates.** The sync server's CA signs short-lived
