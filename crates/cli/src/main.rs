@@ -150,6 +150,15 @@ enum Cmd {
     },
     /// Shell completions: myterm completions bash > ~/.local/share/bash-completion/completions/myterm
     Completions { shell: clap_complete::Shell },
+    /// e2e: what a phone would sign to approve a job (JSON: payload, message hex)
+    #[command(name = "__approval-request", hide = true)]
+    ApprovalRequest { job: String, from: i64, until: i64 },
+    /// e2e: store a signed approval (payload file, DER signature file)
+    #[command(name = "__approval-record", hide = true)]
+    ApprovalRecord { payload: String, signature: String },
+    /// e2e: publish an approval key (SEC1 public key, hex)
+    #[command(name = "__approval-key", hide = true)]
+    ApprovalKey { public_hex: String },
     #[command(name = "__keyholder", hide = true)]
     KeyHolder { device: String, idle: u64 },
 }
@@ -209,6 +218,8 @@ enum JobsCmd {
     Disable { job: String },
     /// Ask the runner to run it once now (it must be approved there)
     RunNow { job: String },
+    /// Withdraw its approval: the runner stops running it until it's approved again
+    Withdraw { job: String },
     Remove { job: String },
 }
 
@@ -235,8 +246,15 @@ enum RunnerCmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Withdraw a job's approval
+    /// Withdraw a job's approval (here or from a phone) until it's approved again
     Revoke { job: String },
+    /// Trust a phone's approval key, after comparing its fingerprint with the phone
+    Trust {
+        /// Only this device (id or name)
+        device: Option<String>,
+    },
+    /// Stop trusting a device's approval key
+    Untrust { device: String },
     /// This runner's jobs: approval, next run and last result
     Status,
     /// Where alerts go: an ntfy topic URL or a Home Assistant webhook URL
@@ -659,6 +677,30 @@ fn real_main(cli: Cli) -> Result<u8> {
             Ok(0)
         }
         Some(Cmd::Jobs { cmd }) => jobs_cmd(&mut store, cmd),
+        Some(Cmd::ApprovalRequest { job, from, until }) => {
+            unlock(&store)?;
+            sync_fresh(&mut store);
+            let j = find_job(&store.engine.list_jobs(), &job)?;
+            let req = store.engine.prepare_job_approval(j.id, from, until)?;
+            println!("{}", json!({"payload": req.payload, "message": myterm_core::sha256::hex(&req.message)}));
+            Ok(0)
+        }
+        Some(Cmd::ApprovalRecord { payload, signature }) => {
+            unlock(&store)?;
+            store.engine.record_job_approval(std::fs::read_to_string(payload)?, std::fs::read(signature)?)?;
+            store.save()?;
+            sync::sync_now(&mut store)?;
+            Ok(0)
+        }
+        Some(Cmd::ApprovalKey { public_hex }) => {
+            unlock(&store)?;
+            let bytes: Vec<u8> = (0..public_hex.len()).step_by(2).map(|i| u8::from_str_radix(&public_hex[i..i + 2], 16)).collect::<std::result::Result<_, _>>()?;
+            let name = store.device_name();
+            store.engine.publish_approval_key(bytes, "Software".into(), name)?;
+            store.save()?;
+            sync::sync_now(&mut store)?;
+            Ok(0)
+        }
         Some(Cmd::Runner { cmd }) => runner_cmd(store, cmd),
         Some(Cmd::KeyHolder { .. }) | Some(Cmd::Completions { .. }) => unreachable!(),
     }
@@ -856,6 +898,7 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
                     .unwrap_or_else(|| "no runs yet".into());
                 println!("{}{}", j.name, if j.enabled { "" } else { "  (disabled)" });
                 println!("  {sched}, on {}", runner_name(&devices, &j.runner));
+                println!("  {}", job_state_line(&store.engine.job_status(j.id.clone())));
                 println!("  next {}, last {last}", jobs::fmt(j.next_run as i64));
             }
             Ok(0)
@@ -873,6 +916,7 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
                 Err(e) => println!("Can't run: {e}"),
             }
             println!("Runner:   {}; alerts: {}", runner_name(&devices, &j.runner), j.notify);
+            println!("State:    {}", job_state_line(&store.engine.job_status(j.id.clone())));
             println!("Next run: {}", jobs::fmt(j.next_run as i64));
             println!();
             jobs::print_runs(store, &j, false);
@@ -893,6 +937,14 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
             println!("Asked the runner to run {} now: it does so at its next sync (within a minute), if it's approved there.", j.name);
             Ok(0)
         }
+        JobsCmd::Withdraw { job } => {
+            let j = find_job(&jobs, &job)?;
+            store.engine.withdraw_job_approval(j.id.clone())?;
+            store.save()?;
+            sync::sync_now(store)?;
+            println!("{}: approval withdrawn. The runner stops running it at its next sync.", j.name);
+            Ok(0)
+        }
         JobsCmd::Remove { job } => {
             let j = find_job(&jobs, &job)?;
             if !prompt::yes(&format!("Remove {} and its run history?", j.name), false)? {
@@ -904,6 +956,16 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
             println!("Removed {}.", j.name);
             Ok(0)
         }
+    }
+}
+
+/// The runner's word on a job, for people.
+fn job_state_line(status: &str) -> String {
+    let v: Value = serde_json::from_str(status).unwrap_or_default();
+    match v["state"].as_str() {
+        None => "not seen by its runner yet".into(),
+        Some("approved") => format!("approved until {} by {}", jobs::fmt(v["until"].as_i64().unwrap_or(0)), v["by"].as_str().unwrap_or("runner")),
+        Some(_) => v["detail"].as_str().unwrap_or("").to_string(),
     }
 }
 
@@ -938,7 +1000,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                 eprintln!("Note: this runner has stored passwords and keys (scope full). A runner only needs certificates: `myterm runner join` again with scope certs.");
             }
             println!("Runner {} ({}) started. Ctrl+C stops it.", store.device_name(), &me[..8]);
-            let mut runner = jobs::Runner { store: Arc::new(store), state: jobs::read_state(), me };
+            let mut runner = jobs::Runner { store: Arc::new(store), state: jobs::read_state(), me, devices: None };
             block_on(async move {
                 let mut last_sync = 0i64;
                 let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -949,6 +1011,9 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                                 eprintln!("(sync: {e})");
                             }
                             let _ = sync::renew_certificate(s, false, 2 * 3600);
+                            if let Ok(d) = sync::devices(s) {
+                                runner.devices = Some(d.iter().filter_map(|x| x["device_id"].as_str().map(str::to_string)).collect());
+                            }
                         } else {
                             eprintln!("(sync skipped: a run still holds the vault)");
                         }
@@ -1004,7 +1069,19 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
             }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job)?;
-            println!("{}", if jobs::revoke(&j.id)? { format!("{}: approval withdrawn.", j.name) } else { format!("{} wasn't approved.", j.name) });
+            println!("{}", if jobs::revoke(&store, &j.id)? { format!("{}: approval withdrawn.", j.name) } else { format!("{} wasn't approved.", j.name) });
+            Ok(0)
+        }
+        RunnerCmd::Trust { device } => {
+            unlock(&store)?;
+            if !jobs::runner_running() {
+                sync_fresh(&mut store);
+            }
+            jobs::trust(&store, device.as_deref())?;
+            Ok(0)
+        }
+        RunnerCmd::Untrust { device } => {
+            println!("{}", if jobs::untrust(&device)? { format!("{device}: no longer trusted; its approvals stop counting here.") } else { format!("{device} wasn't trusted.") });
             Ok(0)
         }
         RunnerCmd::Status => {
@@ -1019,6 +1096,14 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                 Some(c) => println!("Certificate: valid until {}", fmt_time(c.valid_before)),
                 None => println!("Certificate: none yet (the runner gets one when it starts, if the sync server signs certificates)"),
             }
+            let devices: Option<Vec<String>> = sync::devices(&store).ok().map(|d| d.iter().filter_map(|x| x["device_id"].as_str().map(str::to_string)).collect());
+            let approvers = jobs::trusted();
+            if approvers.is_empty() {
+                println!("Approvers: none (jobs are approved here; `myterm runner trust` trusts a phone)");
+            }
+            for (id, name, fp) in &approvers {
+                println!("Approver: {name} ({}), key {fp}", &id[..8.min(id.len())]);
+            }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             if mine.is_empty() {
                 println!("No jobs for this runner yet.");
@@ -1028,7 +1113,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                     .map(|v| format!("{} {}", v["status"].as_str().unwrap_or("?"), jobs::fmt(v["started"].as_i64().unwrap_or(0))))
                     .unwrap_or_else(|| "no runs yet".into());
                 println!("{}{}", j.name, if j.enabled { "" } else { "  (disabled)" });
-                println!("  {}", jobs::approval_summary(&store, j));
+                println!("  {}", jobs::approval_summary(&store, j, &me, devices.as_deref()));
                 println!("  next {}, last {last}", jobs::fmt(j.next_run as i64));
             }
             Ok(0)

@@ -372,9 +372,9 @@ hosts a job runs on need **Sign in with certificate** turned on (see
 [SSH certificates](#ssh-certificates)). The sync server never runs jobs: it
 can't read your vault.
 
-In 0.7.0, jobs are created with `myterm jobs` on any of your Linux machines
-and approved on the runner. Creating, approving and viewing jobs on the phone
-comes in 0.7.1.
+Jobs are created on the phone (the **Jobs** tab), in the Windows app, or with
+`myterm jobs` on any of your Linux machines. They're approved on the phone
+(Android) or on the runner.
 
 ### Set up a runner
 
@@ -419,7 +419,12 @@ leaves the vault.
 
 ### Create a job
 
-Once, at a time (in this machine's time zone, or `--tz`):
+In the apps: **Jobs**, then **New job**. Give it a name, type a command (or
+pick a snippet), choose **Once** with a date and time, or **Daily**,
+**Weekly** or **Monthly** at a time in a time zone, tick hosts or tags, and
+pick the runner. Save, then approve it (below).
+
+On the command line, once, at a time (in this machine's time zone, or `--tz`):
 
 ```
 myterm jobs add "Patch web" -c "sudo apt-get -y upgrade" -t web --at "2026-12-27 03:00" --runner runner
@@ -445,9 +450,37 @@ Commands run without a terminal and with no input, so `sudo` needs to be
 passwordless for that command, and anything that asks a question fails
 rather than waiting.
 
-### Approve it on the runner
+### Approve it on your phone
 
-Nothing runs until it's approved on the runner. On the runner:
+Nothing runs until it's approved. The phone approves with its own **approval
+key**, made once and kept in the phone's secure hardware (StrongBox or the
+TEE); it signs only after a fingerprint or screen-lock check.
+
+1. On the phone: **Jobs**, then the key button, then **Create approval key**.
+   It shows the key's fingerprint.
+2. On the runner, once (after the phone has synced):
+
+   ```
+   myterm runner trust
+   ```
+
+   It shows the phone's name and key fingerprint. Check it matches the phone,
+   then answer `y`. The runner never trusts a key through sync alone.
+3. On the phone: open the job, check what it runs and on which hosts, tap
+   **Approve**, choose how long, and touch the fingerprint sensor.
+
+The runner checks the signature itself, picks it up at its next sync (within
+a minute or two), and the job shows **Approved** with the end date. **Renew
+approval** signs a fresh one before it ends; **Withdraw approval** stops it.
+
+If you make a new approval key (or the phone's fingerprints change, which
+makes the old key stop working), run `myterm runner trust` again.
+`myterm runner untrust NAME` stops trusting a phone. Approving isn't
+available in the Windows app yet: approve on the phone or the runner.
+
+### Or approve it on the runner
+
+On the runner:
 
 ```
 myterm runner approve "Patch web"
@@ -470,12 +503,16 @@ Withdraw an approval with:
 myterm runner revoke "Patch web"
 ```
 
+(or **Withdraw approval** in the app, or `myterm jobs withdraw` on any of
+your machines). It stays withdrawn until the job is approved again.
+
 `myterm runner status` lists this runner's jobs, their approvals (with a
 warning when one ends within 30 days, a week or a day) and their last runs.
 
 ### Check the results
 
-From any of your Linux machines:
+In the apps, open the job: its last 20 runs, each with every host's exit
+status and the end of its output. From any of your Linux machines:
 
 ```
 myterm jobs list

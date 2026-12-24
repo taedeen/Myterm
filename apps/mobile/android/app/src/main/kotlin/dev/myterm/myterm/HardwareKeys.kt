@@ -30,8 +30,8 @@ object HardwareKeys {
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun spec(alias: String, strongBox: Boolean): KeyGenParameterSpec =
-        KeyGenParameterSpec.Builder(PREFIX + alias, KeyProperties.PURPOSE_SIGN)
+    private fun spec(name: String, strongBox: Boolean): KeyGenParameterSpec =
+        KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setUserAuthenticationRequired(true)
@@ -43,21 +43,27 @@ object HardwareKeys {
 
     fun generate(alias: String): Info {
         require(ALIAS_RE.matches(alias)) { "invalid alias" }
-        require(keyStore().getCertificate(PREFIX + alias) == null) { "key already exists" }
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-        try {
-            kpg.initialize(spec(alias, strongBox = true))
-            kpg.generateKeyPair()
-        } catch (e: StrongBoxUnavailableException) {
-            kpg.initialize(spec(alias, strongBox = false))
-            kpg.generateKeyPair()
-        }
-        return info(alias) ?: error("key not found after generation")
+        return generateNamed(PREFIX + alias, alias)
     }
 
-    fun info(alias: String): Info? {
+    /** A key under its full Keystore name (SSH keys, and the job approval key). */
+    internal fun generateNamed(name: String, alias: String): Info {
+        require(keyStore().getCertificate(name) == null) { "key already exists" }
+        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+        try {
+            kpg.initialize(spec(name, strongBox = true))
+            kpg.generateKeyPair()
+        } catch (e: StrongBoxUnavailableException) {
+            kpg.initialize(spec(name, strongBox = false))
+            kpg.generateKeyPair()
+        }
+        return infoNamed(name, alias) ?: error("key not found after generation")
+    }
+
+    fun info(alias: String): Info? = infoNamed(PREFIX + alias, alias)
+
+    internal fun infoNamed(name: String, alias: String): Info? {
         val ks = keyStore()
-        val name = PREFIX + alias
         val cert = ks.getCertificate(name) ?: return null
         val pub = cert.publicKey as ECPublicKey
         val priv = ks.getKey(name, null) as PrivateKey
@@ -94,8 +100,12 @@ object HardwareKeys {
     fun delete(alias: String) = keyStore().deleteEntry(PREFIX + alias)
 
     /** A Signature ready to hand to BiometricPrompt; usable only after the user authenticates. */
-    fun signature(alias: String): Signature {
-        val key = keyStore().getKey(PREFIX + alias, null) as? PrivateKey ?: error("no such key")
+    fun signature(alias: String): Signature = signatureNamed(PREFIX + alias)
+
+    internal fun signatureNamed(name: String): Signature {
+        val key = keyStore().getKey(name, null) as? PrivateKey ?: error("no such key")
         return Signature.getInstance("SHA256withECDSA").apply { initSign(key) }
     }
+
+    internal fun deleteNamed(name: String) = keyStore().deleteEntry(name)
 }

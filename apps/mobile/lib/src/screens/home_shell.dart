@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../jobs.dart';
 import 'connections_screen.dart';
+import 'jobs_screen.dart';
 import 'settings_screen.dart';
 import 'vault_screen.dart';
 
-/// Bottom navigation: Vaults · Connections · Settings.
+/// Bottom navigation: Vaults · Connections · Jobs · Settings.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.state});
   final AppState state;
@@ -17,11 +19,27 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
 
+  /// Jobs that need approving (or renewing within a week).
+  int get _attention {
+    if (!widget.state.unlocked) return 0;
+    try {
+      final now = DateTime.now();
+      return widget.state.core.listJobs().where((j) {
+        if (!j.enabled) return false;
+        final st = JobState.parse(widget.state.core.jobStatus(jobId: j.id));
+        return st.state == 'needs_approval' || st.state == 'approval_expired' || st.endsSoon(now);
+      }).length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
       VaultScreen(state: widget.state),
       ConnectionsScreen(state: widget.state),
+      JobsScreen(state: widget.state),
       SettingsScreen(state: widget.state),
     ];
     return ListenableBuilder(
@@ -40,6 +58,14 @@ class _HomeShellState extends State<HomeShell> {
               child: const Icon(Icons.terminal),
             ),
             label: 'Connections',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _attention > 0,
+              label: Text('$_attention'),
+              child: const Icon(Icons.schedule),
+            ),
+            label: 'Jobs',
           ),
           const NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
         ],

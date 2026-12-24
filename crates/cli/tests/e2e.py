@@ -124,6 +124,7 @@ def main():
         run(A, ["sync"])
 
         runner_jobs()
+        phone_approval()
         print("\nE2E OK", flush=True)
     finally:
         server.terminate()
@@ -186,6 +187,103 @@ def runner_jobs():
     assert code == 0, f"runner exited {code} on SIGTERM"
     audit = run(R, ["audit"])
     assert "job_approved" in audit and "job_run" in audit, audit
+
+
+def runner_status():
+    return run(R, ["runner", "status"])
+
+
+def openssl_key(name):
+    key = os.path.join(ROOT, name + ".pem")
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], check=True)
+    der = subprocess.run(["openssl", "ec", "-in", key, "-pubout", "-conv_form", "uncompressed", "-outform", "DER"], check=True, capture_output=True).stdout
+    return key, der[-65:].hex()
+
+
+def phone_sign(key, job, seconds, tag):
+    """What the phone does: ask for the bytes, sign them (DER ECDSA P-256), store."""
+    now = int(time.time())
+    req = json.loads(run(A, ["__approval-request", job, str(now), str(now + seconds)]))
+    msg, sig, payload = (os.path.join(ROOT, f"{tag}.{x}") for x in ("msg", "sig", "json"))
+    with open(msg, "wb") as f:
+        f.write(bytes.fromhex(req["message"]))
+    with open(payload, "w") as f:
+        f.write(req["payload"])
+    subprocess.run(["openssl", "dgst", "-sha256", "-sign", key, "-out", sig, msg], check=True)
+    run(A, ["__approval-record", payload, sig])
+
+
+def phone_approval():
+    # Device A stands in for a phone: its approval key, made with openssl.
+    key, public = openssl_key("phone")
+    other, _ = openssl_key("other")
+    run(A, ["__approval-key", public])
+    with open(os.path.join(R, "meta.json")) as f:
+        rid = json.load(f)["deviceId"]
+    run(A, ["jobs", "add", "e2e-phone", "--command", "echo phone-$((6*7))", "--host", "loc", "--cron", "0 4 1 1 *", "--tz", "UTC", "--runner", rid])
+
+    # Signed before the runner trusts the key: doesn't count.
+    phone_sign(key, "e2e-phone", 7 * 86400, "early")
+    out = runner_status()
+    assert "doesn't trust" in out, out
+
+    # Trust it, comparing fingerprints.
+    interact(R, ["runner", "trust"], [
+        ("Fingerprint: ", None),
+        ("Trust approvals signed by this key", "y\r"),
+        ("Trusted", None),
+    ])
+    out = runner_status()
+    assert "by " in out and "(phone)" in out, out
+
+    # A signature by another key, or for longer than allowed, doesn't count.
+    time.sleep(1.1)
+    phone_sign(other, "e2e-phone", 7 * 86400, "forged")
+    out = runner_status()
+    assert "trusted key" in out and "(phone)" not in out, out
+    now = int(time.time())
+    r = subprocess.run([BIN, "__approval-request", "e2e-phone", str(now), str(now + 366 * 86400)], env=env(A), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert r.returncode != 0 and "365 days" in r.stderr, r
+
+    # Approved; withdrawn on the runner sticks even though the signed approval is still synced.
+    time.sleep(1.1)
+    phone_sign(key, "e2e-phone", 7 * 86400, "good")
+    assert "(phone)" in runner_status()
+    time.sleep(1.1)
+    run(R, ["runner", "revoke", "e2e-phone"])
+    out = runner_status()
+    assert "needs approval" in out, out
+
+    # Approved again, then withdrawn from the "phone".
+    time.sleep(1.1)
+    phone_sign(key, "e2e-phone", 7 * 86400, "again")
+    assert "(phone)" in runner_status()
+    time.sleep(1.1)
+    run(A, ["jobs", "withdraw", "e2e-phone"])
+    assert "needs approval" in runner_status()
+
+    # Approved once more, and it runs.
+    time.sleep(1.1)
+    phone_sign(key, "e2e-phone", 3600 * 24, "final")
+    pw = os.path.join(ROOT, "runner-password")
+    log = open(os.path.join(ROOT, "runner2.log"), "w")
+    runner = subprocess.Popen([BIN, "runner", "start", "--password-file", pw], env=env(R), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    ran = False
+    try:
+        run(A, ["jobs", "run-now", "e2e-phone"])
+        deadline = time.time() + 200
+        while time.time() < deadline and not ran:
+            time.sleep(10)
+            out = run(A, ["jobs", "runs", "e2e-phone", "--verbose"])
+            ran = "phone-42" in out
+        out = run(A, ["jobs", "show", "e2e-phone"])
+        assert "(phone)" in out, out
+    finally:
+        runner.terminate()
+        runner.wait(timeout=30)
+        log.close()
+        print(open(os.path.join(ROOT, "runner2.log")).read(), flush=True)
+    assert ran, "the phone-approved job didn't run"
 
 
 if __name__ == "__main__":
