@@ -1,7 +1,7 @@
 name: myterm
 description: MyTerm, multi-platform SSH management.
 publish_to: none
-version: 0.7.0+12
+version: 0.7.1+13
 
 environment:
   sdk: ">=3.5.0 <4.0.0"

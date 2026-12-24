@@ -8,7 +8,7 @@ Working faster and homelab, in stages: 0.6.0 links, scrollback search,
 snippet library, health card (done; 0.6.1 fixed opening links, 0.6.2 key
 repeat, 0.6.3 sticky ctrl). Scheduled broadcast: 0.7.0 runner, `myterm jobs`,
 approval on the runner, broadcast later (done); 0.7.1 phone Jobs screen and
-phone approval; 0.7.2 expiry warnings and alerts. Then SFTP file browser;
+phone approval (done); 0.7.2 expiry warnings and alerts. Then SFTP file browser;
 session recording, Proxmox and network-scan import; port forwarding, host key
 alerts on every device, confirm before connect, FIDO2 keys, audit export,
 Wake-on-LAN, Android widget. Later: Home Assistant actions, TPM keys on
@@ -36,7 +36,7 @@ Windows, iOS.
   hyperlinks from `myterm` so other terminals make URLs clickable.
 - **Session recording** for replay and change records.
 - 🚧 0.7.0 **Scheduled broadcast.** (0.7.0: runner, `myterm jobs`, approval
-  on the runner, broadcast later; next 0.7.1 phone, 0.7.2 warnings.) Run a command or snippet on chosen hosts or tags
+  on the runner, broadcast later; 0.7.1 phone Jobs tab and approval; next 0.7.2 warnings.) Run a command or snippet on chosen hosts or tags
   at a set time or on a repeat (cron-style), without a terminal open: output
   per host, a run history synced to every device, alerts on failure. Jobs run
   on a runner device (`myterm` on an always-on Linux box with hosts and

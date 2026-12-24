@@ -48,6 +48,37 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     }
 
+                    "approvalKeyInfo" -> result.success(ApprovalKey.info()?.toMap())
+
+                    "approvalKeyCreate" -> result.success(ApprovalKey.create().toMap())
+
+                    "approvalKeyDelete" -> {
+                        ApprovalKey.delete()
+                        result.success(null)
+                    }
+
+                    "approvalSign" -> {
+                        val data = call.argument<ByteArray>("data")!!
+                        val title = call.argument<String>("title") ?: "Approve scheduled job"
+                        val subtitle = call.argument<String>("subtitle")
+                        val signature = ApprovalKey.signature()
+                        if (signature == null) {
+                            result.error("invalidated", "The approval key no longer works (fingerprints changed). Make a new one, then trust it on the runner again.", null)
+                        } else {
+                            Biometric.authenticate(this, title, subtitle, BiometricPrompt.CryptoObject(signature)) { ok, crypto ->
+                                val s = crypto?.signature
+                                if (!ok || s == null) {
+                                    result.success(ByteArray(0))
+                                } else {
+                                    s.update(data)
+                                    result.success(s.sign())
+                                }
+                            }
+                        }
+                    }
+
+                    "timeZone" -> result.success(java.util.TimeZone.getDefault().id)
+
                     "deviceWrap" -> {
                         val mk = call.argument<ByteArray>("mk")!!
                         Biometric.authenticate(

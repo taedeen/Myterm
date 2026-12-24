@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.7.1
+
+Scheduled jobs on the phone. **Before you use it, upgrade `myterm` on your
+runner to 0.7.1 and restart it** (a 0.7.0 runner ignores phone approvals),
+then run `myterm runner trust` there once your phone has an approval key.
+Jobs approved on a 0.7.0 runner need approving once more after the upgrade.
+
+- **Jobs tab** in the apps: every job with its schedule, runner, next run
+  and approval state; a badge counts jobs that need approving or renewing
+  within a week. Each job shows its command, every host with the address and
+  jump path it's reached by, and its last 20 runs with each host's output.
+  Enable, disable, run now, edit and delete from there.
+- **Create and edit jobs** on the phone or Windows: a command or snippet, on
+  hosts and tags, once (a date and time) or daily, weekly or monthly at a
+  time, in a time zone (the phone's own by default), on a runner you pick.
+- **Approve on the phone** (Android): a fingerprint check signs the approval
+  with the phone's approval key, kept in StrongBox or the TEE and used for
+  nothing else. Choose how long it lasts: 1, 24 or 96 hours for a one-off
+  job, 7, 30, 90 or 365 days for a repeating one. **Renew** and **Withdraw
+  approval** too; withdrawing also stops a job approved on the runner.
+- **The runner checks every phone approval itself:** the signature by a key
+  it was told to trust (`myterm runner trust`, comparing fingerprints with
+  Jobs → key on the phone; never trusted through sync), for exactly that
+  command, schedule, runner and hosts, from a device still in the vault,
+  dated by a sane clock and within the 96-hour or 365-day limit.
+  `myterm runner revoke` now sticks even while a signed approval is synced.
+- The runner tells the apps each job's state (approved until when and by
+  whom, or why it can't run), and `myterm jobs list` and `show` print it.
+- New: `myterm jobs withdraw`, `myterm runner trust` and `untrust`.
+
 ## 0.7.0
 
 Scheduled jobs, part one. **Not in this release:** the phone can't create,

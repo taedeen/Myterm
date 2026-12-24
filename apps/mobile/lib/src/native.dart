@@ -81,6 +81,50 @@ class Native {
     }
   }
 
+  // ------------------------------------------------- job approval key
+
+  /// Approving scheduled jobs needs the Android Keystore (not on Windows yet).
+  static bool get approvalSupported => _android;
+
+  /// This phone's job approval key, or null if it has none yet.
+  static Future<HardwareKey?> approvalKey() async {
+    if (!_android) return null;
+    final m = await _ch.invokeMethod<Map<dynamic, dynamic>>('approvalKeyInfo');
+    return m == null ? null : HardwareKey.fromMap(m);
+  }
+
+  static Future<HardwareKey> createApprovalKey() async {
+    if (!_android) throw UnsupportedError("Approving jobs isn't available on Windows yet.");
+    return HardwareKey.fromMap(await _ch.invokeMethod('approvalKeyCreate'));
+  }
+
+  static Future<void> deleteApprovalKey() async {
+    if (_android) await _ch.invokeMethod('approvalKeyDelete');
+  }
+
+  /// Fingerprint prompt, then a DER ECDSA signature by the approval key;
+  /// empty if cancelled. Throws [ApprovalKeyInvalidated] when the key no
+  /// longer works (fingerprints were changed).
+  static Future<Uint8List> signApproval(Uint8List data, {required String title, String? subtitle}) async {
+    if (!_android) return Uint8List(0);
+    try {
+      return await _ch.invokeMethod<Uint8List>('approvalSign', {'data': data, 'title': title, 'subtitle': subtitle}) ?? Uint8List(0);
+    } on PlatformException catch (e) {
+      if (e.code == 'invalidated') throw ApprovalKeyInvalidated(e.message ?? 'The approval key no longer works.');
+      return Uint8List(0);
+    }
+  }
+
+  /// The phone's time zone (IANA name, e.g. Europe/London); null on Windows.
+  static Future<String?> timeZone() async {
+    if (!_android) return null;
+    try {
+      return await _ch.invokeMethod<String>('timeZone');
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Wraps the vault master key with a Keystore AES key (biometric prompt).
   static Future<Uint8List?> deviceWrap(Uint8List masterKey) async {
     if (skipPlatformAuth) return null;
@@ -185,4 +229,11 @@ void wipe(Uint8List? bytes) {
   } on UnsupportedError {
     // Unmodifiable view: nothing we can overwrite from Dart.
   }
+}
+
+class ApprovalKeyInvalidated implements Exception {
+  ApprovalKeyInvalidated(this.message);
+  final String message;
+  @override
+  String toString() => message;
 }
