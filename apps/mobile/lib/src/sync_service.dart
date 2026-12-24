@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'app_state.dart';
-import 'rust/api.dart' show CertificateDto;
+import 'rust/api.dart' show CertificateDto, KeyRotation;
 
 class SyncError implements Exception {
   SyncError(this.message, [this.status, this.body = const {}]);
@@ -423,27 +423,47 @@ class SyncService extends ChangeNotifier {
   /// given), moves the server's vault to it and re-encrypts this device.
   /// Other devices follow with the master password; the lost one can't.
   Future<void> revokeAndRekey({required String masterPassword, String? newPassword}) async {
-    final base = url!;
-    stop();
-    try {
-      final old = state.core.syncIdentity();
-      final m = _meta;
-      final rot = await state.core.prepareKeyRotation(
-        masterPassword: masterPassword,
-        newPassword: newPassword,
-        passwordWrapped: base64Decode(m['passwordWrapped'] as String),
-        kdfSalt: base64Decode(m['salt'] as String),
-        kdfMKib: m['m'] as int,
-        kdfT: m['t'] as int,
-        kdfP: m['p'] as int,
-      );
-      final wrapped = {
+    final m = _meta;
+    final rot = await state.core.prepareKeyRotation(
+      masterPassword: masterPassword,
+      newPassword: newPassword,
+      passwordWrapped: base64Decode(m['passwordWrapped'] as String),
+      kdfSalt: base64Decode(m['salt'] as String),
+      kdfMKib: m['m'] as int,
+      kdfT: m['t'] as int,
+      kdfP: m['p'] as int,
+    );
+    await _rotate(rot);
+  }
+
+  /// A forgotten master password: with the vault unlocked here (by
+  /// biometrics), a new vault key under [newPassword]. Other devices join
+  /// again with it, as after revoking a device.
+  Future<void> setNewMasterPassword(String newPassword) async {
+    final rot = await state.core.prepareKeyRotationUnlocked(newPassword: newPassword);
+    if (url == null) {
+      // Not syncing: only this device's copy changes.
+      await state.core.applyKeyRotation(masterKey: rot.masterKey);
+      await state.adoptJoinedVault(rot.masterKey, _wrapped(rot));
+      return;
+    }
+    await _rotate(rot);
+  }
+
+  Map<String, dynamic> _wrapped(KeyRotation rot) => {
         'password_wrapped': base64Encode(rot.passwordWrapped),
         'kdf_salt': base64Encode(rot.kdfSalt),
         'kdf_m_kib': rot.kdfMKib,
         'kdf_t': rot.kdfT,
         'kdf_p': rot.kdfP,
       };
+
+  Future<void> _rotate(KeyRotation rot) async {
+    final base = url!;
+    stop();
+    try {
+      final old = state.core.syncIdentity();
+      final wrapped = _wrapped(rot);
       // Server first: if this fails nothing has changed here. If the app
       // stops after it, this device follows the move like any other.
       await _http(base, 'POST', '/v1/vaults/${old.vaultId}/successor', vaultToken: old.vaultToken, body: {
