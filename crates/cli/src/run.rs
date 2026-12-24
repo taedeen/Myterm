@@ -16,8 +16,10 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
-/// Runs `command` on each host, at most `parallel` at a time.
-pub async fn run(store: Arc<Store>, hosts: Vec<HostDto>, command: String, parallel: usize, timeout: u64) -> Vec<Outcome> {
+/// Runs `command` on each host, at most `parallel` at a time. Without `tty`
+/// the command gets no terminal and no input (scheduled jobs), so a password
+/// prompt fails at once instead of waiting for the timeout.
+pub async fn run(store: Arc<Store>, hosts: Vec<HostDto>, command: String, parallel: usize, timeout: u64, tty: bool) -> Vec<Outcome> {
     for h in &hosts {
         prepare_certificate(&store, h);
     }
@@ -27,7 +29,7 @@ pub async fn run(store: Arc<Store>, hosts: Vec<HostDto>, command: String, parall
         let (store, sem, command) = (store.clone(), sem.clone(), command.clone());
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire().await;
-            one(&store, &h, command, timeout).await
+            one(&store, &h, command, timeout, tty).await
         }));
     }
     let mut out = Vec::new();
@@ -39,7 +41,7 @@ pub async fn run(store: Arc<Store>, hosts: Vec<HostDto>, command: String, parall
     out
 }
 
-async fn one(store: &Store, h: &HostDto, command: String, timeout: u64) -> Outcome {
+async fn one(store: &Store, h: &HostDto, command: String, timeout: u64, tty: bool) -> Outcome {
     let name = if h.label.is_empty() { h.address.clone() } else { h.label.clone() };
     let mut o = Outcome { host: name, code: None, output: String::new(), error: None };
     let auth = match auth_for(store, h, false) {
@@ -61,8 +63,8 @@ async fn one(store: &Store, h: &HostDto, command: String, timeout: u64) -> Outco
         .engine
         .connect_native(
             h.id.clone(),
-            200,
-            50,
+            if tty { 200 } else { 0 },
+            if tty { 50 } else { 0 },
             auth,
             Some(command),
             events,

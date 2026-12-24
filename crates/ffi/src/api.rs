@@ -72,6 +72,41 @@ pub struct HostDto {
     pub health_card: Option<bool>,
 }
 
+/// A scheduled job (see docs/scheduled-broadcast.md). Each field is its own
+/// synced record. Who may run it is decided on its runner, not here.
+#[derive(Clone, Debug, Default)]
+pub struct JobDto {
+    pub id: String,
+    pub name: String,
+    /// The command; empty when `snippet_id` is set.
+    pub command: String,
+    pub snippet_id: String,
+    pub host_ids: Vec<String>,
+    pub tags: Vec<String>,
+    /// `once:<RFC 3339 time>` or `cron:[CRON_TZ=<zone> ]<min> <hour> <dom> <mon> <dow>`.
+    pub schedule: String,
+    /// Device id of the runner that runs it.
+    pub runner: String,
+    pub parallel: u32,
+    pub timeout_s: u32,
+    pub max_hosts: u32,
+    pub enabled: bool,
+    /// `never`, `failures` or `always`.
+    pub notify: String,
+    /// Written by the runner: next run time (Unix seconds, 0 = none), for the apps.
+    pub next_run: u64,
+    /// Set by "run now" (Unix seconds); the runner runs once per new value.
+    pub run_now: u64,
+}
+
+/// One run of a job: `data` is the runner's JSON (status, times, per-host results).
+#[derive(Clone, Debug)]
+pub struct JobRunDto {
+    pub job_id: String,
+    pub slot: u32,
+    pub data: String,
+}
+
 /// The host health card (see `myterm_core::health`).
 pub struct HealthDto {
     pub uptime: Option<String>,
@@ -263,6 +298,12 @@ const K_CRED: &str = "credential";
 const K_SNIPPET: &str = "snippet";
 /// Trusted host keys. Synced, so a key trusted on one device is trusted on all.
 const K_KNOWN: &str = "known_host";
+/// Scheduled jobs, and the results their runner writes back.
+const K_JOB: &str = "job";
+const K_JOB_RUN: &str = "job_run";
+/// Runs kept per job: a ring of record slots, overwritten in place, so old
+/// runs leave no deleted records behind to sync.
+pub const JOB_RUN_SLOTS: u32 = 20;
 
 fn s(v: &[u8]) -> String {
     String::from_utf8_lossy(v).into_owned()
@@ -382,6 +423,37 @@ impl State {
             }
         }
         self.known_hosts = list;
+    }
+
+    fn job(&self, id: &str) -> JobDto {
+        let f = |n: &str| self.field(id, n);
+        let list = |n: &str| f(n).split(',').filter(|t| !t.is_empty()).map(str::to_string).collect::<Vec<_>>();
+        let num = |n: &str, d: u64| f(n).parse::<u64>().unwrap_or(d);
+        JobDto {
+            id: id.to_string(),
+            name: f("name"),
+            command: f("command"),
+            snippet_id: f("snippet"),
+            host_ids: list("hosts"),
+            tags: list("tags"),
+            schedule: f("schedule"),
+            runner: f("runner"),
+            parallel: num("parallel", 4) as u32,
+            timeout_s: num("timeout", 120) as u32,
+            max_hosts: num("max_hosts", 20) as u32,
+            enabled: bool_field(&f("enabled")).unwrap_or(true),
+            notify: opt(&f("notify")).unwrap_or_else(|| "failures".into()),
+            next_run: num("next_run", 0),
+            run_now: num("run_now", 0),
+        }
+    }
+
+    /// Writes a field only if its value changed (no needless sync traffic).
+    fn put_field(&mut self, kind: &str, id: &str, name: &str, value: &str, t: u64) -> anyhow::Result<()> {
+        if self.vault.get(id, name).map(|v| s(&v) != value).unwrap_or(true) {
+            self.vault.put(kind, id, name, value.as_bytes(), t)?;
+        }
+        Ok(())
     }
 
     fn ids_of(&self, kind: &str) -> Vec<String> {
@@ -1073,6 +1145,117 @@ impl MyTerm {
             .collect()
     }
 
+    // ----- scheduled jobs
+
+    #[frb(sync)]
+    pub fn list_jobs(&self) -> Vec<JobDto> {
+        let st = self.st();
+        let mut out: Vec<JobDto> = st.ids_of(K_JOB).iter().map(|id| st.job(id)).collect();
+        out.sort_by_key(|j| j.name.to_lowercase());
+        out
+    }
+
+    pub fn upsert_job(&self, job: JobDto) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        let id = job.id.clone();
+        let fields: Vec<(&str, String)> = vec![
+            ("name", job.name),
+            ("command", job.command),
+            ("snippet", job.snippet_id),
+            ("hosts", job.host_ids.join(",")),
+            ("tags", job.tags.join(",")),
+            ("schedule", job.schedule.trim().to_string()),
+            ("runner", job.runner),
+            ("parallel", job.parallel.max(1).to_string()),
+            ("timeout", job.timeout_s.max(1).to_string()),
+            ("max_hosts", job.max_hosts.max(1).to_string()),
+            ("enabled", if job.enabled { "1".into() } else { "0".into() }),
+            ("notify", job.notify),
+        ];
+        for (name, value) in fields {
+            st.put_field(K_JOB, &id, name, &value, t)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a job and its runs.
+    pub fn delete_job(&self, job_id: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        for slot in 0..JOB_RUN_SLOTS {
+            let rid = job_run_id(&job_id, slot);
+            if st.ids_of(K_JOB_RUN).contains(&rid) {
+                st.vault.delete(&rid, t)?;
+            }
+        }
+        Ok(st.vault.delete(&job_id, t)?)
+    }
+
+    /// Asks the job's runner to run it once now (if it's approved there).
+    pub fn request_job_run(&self, job_id: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        st.put_field(K_JOB, &job_id, "run_now", &t.to_string(), t)
+    }
+
+    /// Runner only: the next run time shown in the apps (0 = none).
+    pub fn set_job_next_run(&self, job_id: String, next_run: u64) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        st.put_field(K_JOB, &job_id, "next_run", &next_run.to_string(), t)
+    }
+
+    /// Runner only: stores a run in its slot of the job's ring.
+    pub fn put_job_run(&self, job_id: String, slot: u32, data: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        let rid = job_run_id(&job_id, slot % JOB_RUN_SLOTS);
+        st.put_field(K_JOB_RUN, &rid, "job", &job_id, t)?;
+        st.put_field(K_JOB_RUN, &rid, "data", &data, t)
+    }
+
+    /// A job's runs, in slot order (the runner's JSON says when each ran).
+    #[frb(sync)]
+    pub fn list_job_runs(&self, job_id: String) -> Vec<JobRunDto> {
+        let st = self.st();
+        (0..JOB_RUN_SLOTS)
+            .filter_map(|slot| {
+                let rid = job_run_id(&job_id, slot);
+                let data = st.field(&rid, "data");
+                (!data.is_empty() && st.field(&rid, "job") == job_id).then(|| JobRunDto { job_id: job_id.clone(), slot, data })
+            })
+            .collect()
+    }
+
+    /// Where a host is really reached: `user@address:port` for each hop,
+    /// jump hosts first. A job's approval covers these, so editing a host's
+    /// address, user or jump host means approving the job again.
+    #[frb(ignore)]
+    pub fn host_route(&self, host_id: String) -> anyhow::Result<Vec<String>> {
+        let st = self.st();
+        let groups = st.model_groups();
+        let mut out = Vec::new();
+        for hid in st.jump_path(&host_id, &groups)? {
+            let h = st.host(&hid).ok_or_else(|| anyhow::anyhow!("unknown host {hid}"))?;
+            let r = model::resolve(&st.model_host(&h), &groups)?;
+            let user = if h.username.is_empty() {
+                r.group_path.iter().find_map(|g| st.group(g).username).unwrap_or_else(|| "root".into())
+            } else {
+                h.username.clone()
+            };
+            out.push(format!("{user}@{}:{}", r.address, r.port));
+        }
+        Ok(out)
+    }
+
+    /// Records a job event in this device's audit log.
+    #[frb(ignore)]
+    pub fn audit_job(&self, approved: bool, job_name: String, detail: String) {
+        let kind = if approved { AuditKind::JobApproved } else { AuditKind::JobRun };
+        self.st().audit.append(now(), kind, None, None, &format!("{job_name}: {detail}"));
+    }
+
     /// Records that a run-on-connect snippet ran in a session.
     #[frb(sync)]
     pub fn audit_snippet_run(&self, host_id: String, snippet_name: String) {
@@ -1514,6 +1697,10 @@ impl MyTerm {
     pub fn audit_sync(&self, detail: String) {
         self.st().audit.append(now(), AuditKind::Sync, None, None, &detail);
     }
+}
+
+fn job_run_id(job_id: &str, slot: u32) -> String {
+    format!("{job_id}.run{slot}")
 }
 
 fn snippet_dto(s: Snippet) -> SnippetDto {

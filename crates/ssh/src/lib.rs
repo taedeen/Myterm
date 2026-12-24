@@ -107,7 +107,10 @@ pub struct ConnectOptions {
     pub cols: u32,
     pub rows: u32,
     pub term: String,
-    /// Run this instead of a login shell (e.g. attach to tmux). Still gets a PTY.
+    /// Run this instead of a login shell (e.g. attach to tmux). Gets a PTY
+    /// unless `cols` or `rows` is 0: then it runs with no terminal and its
+    /// input closed, so anything that asks for a password fails at once
+    /// instead of waiting (scheduled jobs).
     pub command: Option<String>,
 }
 
@@ -394,9 +397,17 @@ pub async fn open_shell(
 
     let last = handles.last().expect("at least one hop").clone();
     let mut channel = last.channel_open_session().await?;
-    channel.request_pty(true, &opts.term, opts.cols, opts.rows, 0, 0, &[]).await?;
+    let tty = opts.cols > 0 && opts.rows > 0;
+    if tty {
+        channel.request_pty(true, &opts.term, opts.cols, opts.rows, 0, 0, &[]).await?;
+    }
     match &opts.command {
-        Some(cmd) => channel.exec(true, cmd.as_bytes()).await?,
+        Some(cmd) => {
+            channel.exec(true, cmd.as_bytes()).await?;
+            if !tty {
+                channel.eof().await?;
+            }
+        }
         None => channel.request_shell(true).await?,
     }
 
