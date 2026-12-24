@@ -19,6 +19,10 @@ pub enum AuditKind {
     Sync,
     /// A snippet ran by itself: a host's run-on-connect snippet.
     SnippetRun,
+    /// A scheduled job ran (or was due and didn't), on a runner.
+    JobRun,
+    /// A scheduled job was approved to run on a runner.
+    JobApproved,
 }
 
 impl AuditKind {
@@ -34,6 +38,8 @@ impl AuditKind {
             AuditKind::SettingChanged => "setting_changed",
             AuditKind::Sync => "sync",
             AuditKind::SnippetRun => "snippet_run",
+            AuditKind::JobRun => "job_run",
+            AuditKind::JobApproved => "job_approved",
         }
     }
 
@@ -49,6 +55,8 @@ impl AuditKind {
             "setting_changed" => AuditKind::SettingChanged,
             "sync" => AuditKind::Sync,
             "snippet_run" => AuditKind::SnippetRun,
+            "job_run" => AuditKind::JobRun,
+            "job_approved" => AuditKind::JobApproved,
             _ => return None,
         })
     }

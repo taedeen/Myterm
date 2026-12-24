@@ -6,8 +6,10 @@ Ideas for MyTerm, grouped by area. ✅ = done (version), ⭐ = priority.
 
 Working faster and homelab, in stages: 0.6.0 links, scrollback search,
 snippet library, health card (done; 0.6.1 fixed opening links, 0.6.2 key
-repeat, 0.6.3 sticky ctrl); 0.6.4 SFTP file browser; 0.6.5 session
-recording, Proxmox and network-scan import. Then: port forwarding, host key
+repeat, 0.6.3 sticky ctrl). Scheduled broadcast: 0.7.0 runner, `myterm jobs`,
+approval on the runner, broadcast later (done); 0.7.1 phone Jobs screen and
+phone approval; 0.7.2 expiry warnings and alerts. Then SFTP file browser;
+session recording, Proxmox and network-scan import; port forwarding, host key
 alerts on every device, confirm before connect, FIDO2 keys, audit export,
 Wake-on-LAN, Android widget. Later: Home Assistant actions, TPM keys on
 Windows, iOS.
@@ -33,6 +35,18 @@ Windows, iOS.
   Still to do: bare hostnames such as `example.com/path`, and OSC 8
   hyperlinks from `myterm` so other terminals make URLs clickable.
 - **Session recording** for replay and change records.
+- 🚧 0.7.0 **Scheduled broadcast.** (0.7.0: runner, `myterm jobs`, approval
+  on the runner, broadcast later; next 0.7.1 phone, 0.7.2 warnings.) Run a command or snippet on chosen hosts or tags
+  at a set time or on a repeat (cron-style), without a terminal open: output
+  per host, a run history synced to every device, alerts on failure. Jobs run
+  on a runner device (`myterm` on an always-on Linux box with hosts and
+  certificates scope), never on the sync server, which can't read the vault.
+  A new or changed job runs only once approved: on your phone (a Keystore key
+  behind a fingerprint, which the runner has pinned) or on the runner itself,
+  and approvals expire: one-off jobs after at most 96 hours, repeating jobs
+  after at most 365 days, with warnings beforehand and one-tap renewal.
+  Every approval and run is audit-logged. Also "broadcast later" in the apps (one-off, at a time, while
+  open). Design: docs/scheduled-broadcast.md.
 
 ## Security
 - ✅ 0.3.0 ⭐ **SSH certificates.** The sync server's CA signs short-lived

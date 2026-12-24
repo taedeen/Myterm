@@ -8,6 +8,7 @@ How to deploy MyTerm and use it day to day.
 - [First run: your vault](#first-run-your-vault)
 - [Everyday use in the apps](#everyday-use-in-the-apps)
 - [Everyday use on the Linux command line](#everyday-use-on-the-linux-command-line)
+- [Scheduled jobs](#scheduled-jobs)
 - [SSH certificates](#ssh-certificates)
 - [Updating, devices and security](#updating-devices-and-security)
 - [Troubleshooting](#troubleshooting)
@@ -278,6 +279,7 @@ keeps its session running and signs in with a certificate.*
 | Switch sessions | Tabs on the session bar; + opens another |
 | Two at once | Split button: side by side → top and bottom → one. Tap a pane to type in it |
 | Type in several at once | Tower button: tick the sessions; an amber banner shows it's on. Stored passwords are never broadcast |
+| Send a command later | Tower button, tick the sessions, **Send at…**: type one command and pick a time (up to 24 hours). A blue countdown shows above the terminal, with Cancel. Keep MyTerm open; it's cancelled, not sent, if a session drops or it can't be sent on time. For jobs that run with the phone off, see [Scheduled jobs](#scheduled-jobs) |
 | Autocomplete | Suggestions appear above the key bar from your history (shared across hosts and devices) and snippets, including combined `cd a/b`. Tap one to run it (Settings can make a tap only type it). With a keyboard: Tab / Shift+Tab to choose, Enter runs, Esc cancels |
 | Type the stored password | The key button on the key bar, at a password prompt |
 | Copy / paste | Select text then Copy; paste button. Windows: selecting copies, right-click pastes |
@@ -359,6 +361,137 @@ autocomplete suggestions from your shared history as you type. Press
   it even if no prompt is seen)
 - **.** to disconnect
 - **]** to send Ctrl+] itself
+
+## Scheduled jobs
+
+A scheduled job runs a command (or a snippet) on hosts or tags at a set time,
+or on a repeat, with no terminal open. Jobs run on a **runner**: an always-on
+Linux machine with `myterm` installed. The runner is a device of its own in
+your vault. It holds hosts and certificates, never stored passwords, so the
+hosts a job runs on need **Sign in with certificate** turned on (see
+[SSH certificates](#ssh-certificates)). The sync server never runs jobs: it
+can't read your vault.
+
+In 0.7.0, jobs are created with `myterm jobs` on any of your Linux machines
+and approved on the runner. Creating, approving and viewing jobs on the phone
+comes in 0.7.1.
+
+### Set up a runner
+
+On the always-on machine, join the vault as a runner:
+
+```
+myterm runner join https://myterm.example.com
+```
+
+It asks for the server token and your master password, gets an SSH
+certificate, and appears in the Devices list as "MyTerm runner on" the
+machine's name. Its files are kept apart from your own `myterm` (in
+`~/.local/share/myterm-runner`).
+
+Start it:
+
+```
+myterm runner start
+```
+
+It asks for your master password once and keeps it in memory while it runs.
+Run it in tmux, or as a systemd service so it starts at boot:
+
+```
+myterm runner unit
+```
+
+prints a service file and the commands to store your master password as an
+encrypted systemd credential (bound to that machine, readable only by the
+service). Anyone with root on the runner can read the vault while it runs:
+use a machine you trust as much as your own computer. Only one runner can
+run from a folder at a time.
+
+Alerts for failed runs can go to an ntfy topic or a Home Assistant webhook:
+
+```
+myterm runner webhook https://ntfy.example.com/myterm-jobs
+```
+
+An alert names the job, its status and the failed hosts. Command output never
+leaves the vault.
+
+### Create a job
+
+Once, at a time (in this machine's time zone, or `--tz`):
+
+```
+myterm jobs add "Patch web" -c "sudo apt-get -y upgrade" -t web --at "2026-12-27 03:00" --runner runner
+```
+
+On a repeat, as a cron pattern (minute, hour, day of month, month, day of
+week). This one runs at 03:15 every Sunday, London time, through clock
+changes:
+
+```
+myterm jobs add "Disk check" -c "df -h /" -t homelab --cron "15 3 * * 0" --tz Europe/London --runner runner
+```
+
+Other options:
+
+- `--snippet NAME` runs a snippet instead of `-c` (snippets with
+  `{{placeholders}}` can't be scheduled).
+- `--host NAME` adds a host; repeat it for more.
+- `--parallel 4`, `--timeout 120` (seconds per host) and `--max-hosts 20`.
+- `--notify never`, `failures` (the default) or `always`.
+
+Commands run without a terminal and with no input, so `sudo` needs to be
+passwordless for that command, and anything that asks a question fails
+rather than waiting.
+
+### Approve it on the runner
+
+Nothing runs until it's approved on the runner. On the runner:
+
+```
+myterm runner approve "Patch web"
+```
+
+shows exactly what will run: the command, the schedule, each host by user,
+address and jump path, and when the approval ends. Type `y` to approve.
+
+| Job | Approval lasts (most) | Choose with `--for` |
+| --- | --- | --- |
+| One-off | 96 hours | `1h`, `24h`, `96h` |
+| Repeating | 365 days | `7d`, `30d`, `90d`, `365d` |
+
+A job needs approving again when its command, schedule or runner changes,
+when a host is added to it, or when a host's address or jump path changes.
+Until then its runs are recorded as "needs approval" and nothing runs.
+Withdraw an approval with:
+
+```
+myterm runner revoke "Patch web"
+```
+
+`myterm runner status` lists this runner's jobs, their approvals (with a
+warning when one ends within 30 days, a week or a day) and their last runs.
+
+### Check the results
+
+From any of your Linux machines:
+
+```
+myterm jobs list
+```
+
+```
+myterm jobs runs "Disk check" -v
+```
+
+shows the last 20 runs, each host's exit status and the end of its output.
+`myterm jobs run-now NAME` runs an approved job straight away (within a
+minute or two), and `enable`, `disable` and `remove` do what they say.
+
+If the runner was off when a run was due and it's back more than an hour
+late, the run is recorded as missed rather than run late. A runner stopped
+in the middle of a run doesn't run it again.
 
 ## SSH certificates
 

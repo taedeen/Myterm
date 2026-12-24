@@ -18,8 +18,11 @@ myterm-vault = { path = "../vault" }
 async-trait = "0.1"
 anyhow = "1"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
+croner = "3"
 crossterm = "0.28"
 getrandom = "0.2"
 libc = "0.2"

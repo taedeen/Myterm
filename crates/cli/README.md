@@ -48,6 +48,9 @@ myterm                      # pick a host and connect
 | `myterm cert [--renew] [--trust]` | this device's SSH certificate; `--trust` makes this machine's sshd accept MyTerm certificates |
 | `myterm unlock` / `lock` | keep the vault unlocked for 15 minutes of inactivity / lock now |
 | `myterm sync`, `status`, `devices`, `rename`, `audit` | sync now, state, the vault's devices, this device's name, audit log |
+| `myterm jobs add NAME -c CMD -t TAG --cron '15 3 * * 0' --runner NAME` | schedule a job (`--at '2026-12-25 03:00'` for once) |
+| `myterm jobs list`, `show`, `runs -v`, `run-now`, `enable`, `disable`, `remove` | jobs and their run history |
+| `myterm runner join`, `start`, `approve`, `revoke`, `status`, `webhook`, `unit` | this machine as a runner of scheduled jobs |
 | `myterm completions bash` | shell completions |
 
 ## In a session
