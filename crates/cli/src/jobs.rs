@@ -259,11 +259,16 @@ const CLOCK_SKEW: i64 = 300;
 /// list (None before it has been fetched: phone approvals wait).
 pub fn effective_approval(store: &Store, job: &JobDto, me: &str, devices: Option<&[String]>, now: i64) -> (Option<Value>, Option<String>) {
     let (phone, withdrawn) = store.engine.job_approval(job.id.clone());
-    let revoked_here = read_json("revocations.json").get(&job.id).and_then(Value::as_i64).unwrap_or(0);
+    let rev = read_json("revocations.json").get(&job.id).cloned().unwrap_or_default();
+    let revoked_here = rev.as_i64().or_else(|| rev["at"].as_i64()).unwrap_or(0);
+    // The signed approval synced when it was revoked here never counts again
+    // (even if the phone's clock dated it after the revoke).
+    let revoked_sigs: Vec<String> = rev["sigs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     let revoked = withdrawn.max(revoked_here);
     let local = read_json("approvals.json").get(&job.id).cloned().filter(|a| a["approved_at"].as_i64().unwrap_or(0) > revoked);
     let (phone, note) = match phone {
         None => (None, None),
+        Some(v) if v["sig"].as_str().is_some_and(|sig| revoked_sigs.iter().any(|x| x == sig)) => (None, None),
         Some(v) => match check_phone_approval(&v, job, me, devices, revoked, now) {
             Ok(a) => (a, None),
             Err(why) => (None, Some(why)),
@@ -664,13 +669,22 @@ pub fn approve(store: &Store, job: &JobDto, for_secs: Option<i64>, yes: bool) ->
 
 /// Withdraws every approval of a job on this runner, including a signed
 /// one from a phone that's still synced (until approved again).
-pub fn revoke(job_id: &str) -> Result<bool> {
+pub fn revoke(store: &Store, job_id: &str) -> Result<bool> {
     let _lock = lock_approvals()?;
     let mut all = read_json("approvals.json");
-    let had = all.remove(job_id).is_some();
+    let mut had = all.remove(job_id).is_some();
     write_json("approvals.json", &all)?;
     let mut rev = read_json("revocations.json");
-    rev.insert(job_id.to_string(), json!(now()));
+    let mut sigs: Vec<Value> = rev.get(job_id).and_then(|v| v["sigs"].as_array().cloned()).unwrap_or_default();
+    if let (Some(v), _) = store.engine.job_approval(job_id.to_string()) {
+        if let Some(sig) = v["sig"].as_str() {
+            had = true;
+            if !sigs.iter().any(|x| x.as_str() == Some(sig)) {
+                sigs.push(json!(sig));
+            }
+        }
+    }
+    rev.insert(job_id.to_string(), json!({"at": now(), "sigs": sigs}));
     write_json("revocations.json", &rev)?;
     Ok(had)
 }
@@ -830,6 +844,68 @@ mod tests {
             routes: routes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             core: core.into(),
         }
+    }
+
+    #[test]
+    fn phone_approvals_are_checked_on_the_runner() {
+        use p256::ecdsa::signature::Signer;
+        use p256::ecdsa::{Signature, SigningKey};
+        let dir = std::env::temp_dir().join(format!("myterm-runner-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("MYTERM_RUNNER_HOME", &dir);
+        let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+        let public = key.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+        let mut pins = Map::new();
+        pins.insert("phone1".into(), json!({"public": myterm_core::sha256::hex(&public), "name": "Pixel"}));
+        write_json("trusted-approvers.json", &pins).unwrap();
+        let t = 1_800_000_000i64;
+        let signed = |approver: &str, runner: &str, at: i64, k: &SigningKey| {
+            let mut v = json!({"job": "job1", "runner": runner, "core": "c1", "hosts": {"a": "ops@10.0.0.1:22"}, "approved_at": at, "expires_at": at + 3600, "approver": approver});
+            let msg = myterm_ffi::api::job_approval_message_of(&v).unwrap();
+            let sig: Signature = k.sign(&msg);
+            v["sig"] = json!(myterm_core::sha256::hex(sig.to_der().as_bytes()));
+            v
+        };
+        let job = JobDto { id: "job1".into(), ..Default::default() };
+        let devices = vec!["phone1".to_string(), "runner1".to_string()];
+        let ok = |v: &Value, d: Option<&[String]>, revoked: i64| check_phone_approval(v, &job, "runner1", d, revoked, t);
+
+        let good = signed("phone1", "runner1", t - 10, &key);
+        assert_eq!(ok(&good, Some(&devices), 0).unwrap().unwrap()["by"], json!("Pixel (phone)"));
+        // Withdrawn after it was made.
+        assert!(ok(&good, Some(&devices), t - 5).unwrap().is_none());
+        // Device list not fetched yet, or the phone was removed from the vault.
+        assert!(ok(&good, None, 0).unwrap_err().contains("waiting"));
+        assert!(ok(&good, Some(&["runner1".to_string()]), 0).unwrap_err().contains("no longer"));
+        // For another runner.
+        assert!(ok(&signed("phone1", "runner2", t - 10, &key), Some(&devices), 0).unwrap_err().contains("another runner"));
+        // Dated too far ahead of the runner's clock.
+        assert!(ok(&signed("phone1", "runner1", t + 3600, &key), Some(&devices), 0).unwrap_err().contains("future"));
+        assert!(ok(&signed("phone1", "runner1", t + 60, &key), Some(&devices), 0).is_ok());
+        // An untrusted device, or a key that isn't the pinned one.
+        assert!(ok(&signed("phone2", "runner1", t - 10, &key), Some(&devices), 0).unwrap_err().contains("doesn't trust"));
+        let other = SigningKey::from_slice(&[9u8; 32]).unwrap();
+        assert!(ok(&signed("phone1", "runner1", t - 10, &other), Some(&devices), 0).unwrap_err().contains("trusted key"));
+        // Anything edited after signing.
+        let mut edited = good.clone();
+        edited["hosts"] = json!({"a": "ops@10.0.0.1:22", "b": "ops@10.0.0.2:22"});
+        assert!(ok(&edited, Some(&devices), 0).unwrap_err().contains("trusted key"));
+        let mut longer = good.clone();
+        longer["expires_at"] = json!(t + 999_999);
+        assert!(ok(&longer, Some(&devices), 0).unwrap_err().contains("trusted key"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schedules_the_apps_make() {
+        // Dart's toIso8601String has milliseconds.
+        let s = Schedule::parse("once:2026-12-27T03:00:00.000Z").unwrap();
+        assert_eq!(s.next_after(at("2026-12-26T00:00:00Z")), Some(at("2026-12-27T03:00:00Z")));
+        for c in ["cron:CRON_TZ=Europe/London 15 3 * * 0", "cron:CRON_TZ=UTC 0 4 * * *", "cron:CRON_TZ=Asia/Tokyo 30 12 28 * *"] {
+            assert!(Schedule::parse(c).unwrap().repeating(), "{c}");
+        }
+        let w = Schedule::parse("cron:CRON_TZ=Europe/London 15 3 * * 0").unwrap();
+        assert_eq!(w.next_after(at("2026-12-24T12:00:00Z")), Some(at("2026-12-27T03:15:00Z")));
     }
 
     #[test]

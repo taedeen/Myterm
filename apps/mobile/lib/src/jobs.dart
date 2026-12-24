@@ -52,7 +52,8 @@ ScheduleParts? parseSchedule(String schedule) {
     return ScheduleParts(Repeat.weekly, hour: hour, minute: minute, weekday: int.parse(dow), tz: tz);
   }
   final d = int.tryParse(dom);
-  if (dow == '*' && d != null && d >= 1 && d <= 31) return ScheduleParts(Repeat.monthly, hour: hour, minute: minute, day: d, tz: tz);
+  // (The editor offers days 1–28; later days are kept as set.)
+  if (dow == '*' && d != null && d >= 1 && d <= 28) return ScheduleParts(Repeat.monthly, hour: hour, minute: minute, day: d, tz: tz);
   return null;
 }
 
@@ -194,4 +195,17 @@ List<JobRun> parseRuns(Iterable<String> data) {
   final runs = data.map(JobRun.parse).whereType<JobRun>().toList();
   runs.sort((a, b) => b.started.compareTo(a.started));
   return runs;
+}
+
+/// Whether an approval payload (from prepareJobApproval) covers exactly the
+/// command hash and hosts the person was shown: a sync that lands while the
+/// dialog is open must not get something else signed.
+bool payloadMatches(String payload, String core, Map<String, String> hosts) {
+  try {
+    final v = jsonDecode(payload) as Map<String, dynamic>;
+    final h = (v['hosts'] as Map<String, dynamic>).map((k, r) => MapEntry(k, r as String));
+    return v['core'] == core && h.length == hosts.length && hosts.entries.every((e) => h[e.key] == e.value);
+  } catch (_) {
+    return false;
+  }
 }

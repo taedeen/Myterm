@@ -253,6 +253,10 @@ class _JobDetailScreenState extends State<JobDetailScreen> {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     try {
       final req = core.prepareJobApproval(jobId: job.id, approvedAt: now, expiresAt: now + length.inSeconds);
+      if (!payloadMatches(req.payload, plan.core, {for (final h in plan.hosts) h.id: h.route})) {
+        _say('The job changed while you were looking at it (a sync came in). Check it again, then approve.');
+        return;
+      }
       final sig = await Native.signApproval(req.message, title: 'Approve "${job.name}"', subtitle: 'On $runner, ${plan.hosts.length} hosts, for ${durationLabel(length)}');
       if (sig.isEmpty) return;
       await _save(() => core.recordJobApproval(payload: req.payload, signature: sig), 'Approved. The runner picks it up at its next sync (within a minute or two).');

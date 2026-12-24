@@ -70,4 +70,14 @@ void main() {
     expect(runs.last.hosts.single.output, 'hi\n');
     expect(runs.last.label, 'OK');
   });
+
+  test('approvals sign only what was shown', () {
+    const p = '{"job":"j","core":"c1","hosts":{"a":"ops@10.0.0.1:22"},"approved_at":1,"expires_at":2}';
+    expect(payloadMatches(p, 'c1', {'a': 'ops@10.0.0.1:22'}), isTrue);
+    expect(payloadMatches(p, 'c2', {'a': 'ops@10.0.0.1:22'}), isFalse);
+    expect(payloadMatches(p, 'c1', {'a': 'ops@10.0.0.9:22'}), isFalse);
+    expect(payloadMatches(p, 'c1', {'a': 'ops@10.0.0.1:22', 'b': 'x'}), isFalse);
+    expect(payloadMatches('nope', 'c1', {}), isFalse);
+    expect(parseSchedule('cron:CRON_TZ=UTC 0 3 31 * *'), isNull);
+  });
 }

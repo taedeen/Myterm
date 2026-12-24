@@ -1069,7 +1069,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
             }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job)?;
-            println!("{}", if jobs::revoke(&j.id)? { format!("{}: approval withdrawn.", j.name) } else { format!("{} wasn't approved.", j.name) });
+            println!("{}", if jobs::revoke(&store, &j.id)? { format!("{}: approval withdrawn.", j.name) } else { format!("{} wasn't approved.", j.name) });
             Ok(0)
         }
         RunnerCmd::Trust { device } => {
