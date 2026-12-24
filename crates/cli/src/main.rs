@@ -378,7 +378,10 @@ fn real_main(cli: Cli) -> Result<u8> {
     match cli.command {
         None => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let mut hosts = store.engine.list_hosts();
             hosts.sort_by_key(|h| h.label.to_lowercase());
             if hosts.is_empty() {
@@ -520,7 +523,10 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Hosts { filter, json }) => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let all = store.engine.list_hosts();
             let words = filter.join(" ").to_lowercase();
             let mut hosts: Vec<&HostDto> = all
@@ -561,7 +567,10 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Ssh { host, tmux, no_tmux, command }) => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let h = find_host(&store.engine.list_hosts(), &host)?;
             if !command.is_empty() {
                 let store = Arc::new(store);
@@ -580,7 +589,10 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Run { command, hosts, tag, parallel, prefix, timeout }) => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let selected = select_hosts(&store.engine.list_hosts(), &hosts, &tag)?;
             let store = Arc::new(store);
             let outcomes = block_on(run::run(store.clone(), selected, command, parallel, timeout, true));
@@ -797,7 +809,8 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
             }
             let devices = device_names(store);
             let rl = runner.to_lowercase();
-            let matches: Vec<&(String, String)> = devices.iter().filter(|(id, n)| id.starts_with(&runner) || n.to_lowercase().contains(&rl)).collect();
+            let exact: Vec<&(String, String)> = devices.iter().filter(|(id, n)| id.starts_with(&runner) || n.to_lowercase() == rl).collect();
+            let matches = if exact.is_empty() { devices.iter().filter(|(_, n)| n.to_lowercase().contains(&rl)).collect() } else { exact };
             let runner_id = match matches.len() {
                 1 => matches[0].0.clone(),
                 0 => bail!("no device matches --runner {runner} (see `myterm devices`; set one up with `myterm runner join`)"),
@@ -826,7 +839,7 @@ fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
             sync::sync_now(store)?;
             println!("Added {name}: {} on {} hosts, on {}.", r.schedule.describe(), r.hosts.len(), runner_name(&devices, &runner_id));
             for h in &r.hosts {
-                if !(h.use_certificate == Some(true) || store.engine.host_has_credential(h.id.clone())) {
+                if h.use_certificate != Some(true) {
                     println!("  ⚠ {} has no certificate sign-in: a runner holds no stored passwords, so it will fail there.", h.label);
                 }
             }
@@ -916,6 +929,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
     match cmd {
         RunnerCmd::Join { .. } => unreachable!(),
         RunnerCmd::Start { password_file } => {
+            let _lock = jobs::lock_runner()?;
             let password = match password_file {
                 Some(f) => std::fs::read_to_string(&f).with_context(|| format!("reading {f}"))?.trim_end_matches(['\n', '\r']).to_string(),
                 None => prompt::secret("MyTerm master password (the runner holds it in memory while it runs): ")?,
@@ -938,6 +952,8 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                                 eprintln!("(sync: {e})");
                             }
                             let _ = sync::renew_certificate(s, false, 2 * 3600);
+                        } else {
+                            eprintln!("(sync skipped: a run still holds the vault)");
                         }
                         last_sync = jobs::now();
                     }
@@ -950,6 +966,8 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                                     eprintln!("(sync: {e})");
                                 }
                                 last_sync = jobs::now();
+                            } else {
+                                eprintln!("(save skipped: a run still holds the vault)");
                             }
                         }
                         Ok(false) => {}
@@ -971,7 +989,10 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
         }
         RunnerCmd::Approve { job, for_, yes } => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job).map_err(|e| anyhow!("{e} on this runner (a new job arrives at the runner's next sync, within a minute)"))?;
             let secs = for_.as_deref().map(jobs::parse_duration).transpose()?;
@@ -980,7 +1001,10 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
         }
         RunnerCmd::Revoke { job } => {
             unlock(&store)?;
-            sync_quietly(&mut store);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job)?;
             println!("{}", if jobs::revoke(&j.id)? { format!("{}: approval withdrawn.", j.name) } else { format!("{} wasn't approved.", j.name) });
@@ -988,8 +1012,11 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
         }
         RunnerCmd::Status => {
             unlock(&store)?;
-            sync_quietly(&mut store);
-            println!("Runner {} ({})", store.device_name(), &me[..8]);
+            if !jobs::runner_running() {
+                // (A running runner owns the store and syncs it itself.)
+                sync_quietly(&mut store);
+            }
+            println!("Runner {} ({}){}", store.device_name(), &me[..8], if jobs::runner_running() { ", running" } else { ", not running (myterm runner start)" });
             println!("Alerts: {}", jobs::webhook().unwrap_or_else(|| "none (myterm runner webhook URL)".into()));
             match store.engine.ssh_certificate() {
                 Some(c) => println!("Certificate: valid until {}", fmt_time(c.valid_before)),
@@ -1036,7 +1063,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
                  # (type the password, then Ctrl+D). It's bound to this machine and readable only by this service.\n\
                  [Unit]\nDescription=MyTerm runner (scheduled jobs)\nAfter=network-online.target\nWants=network-online.target\n\n\
                  [Service]\nUser={user}\nLoadCredentialEncrypted=myterm-runner:/etc/credstore.encrypted/myterm-runner\n\
-                 ExecStart={exe} runner start --password-file ${{CREDENTIALS_DIRECTORY}}/myterm-runner\n\
+                 ExecStart={exe} runner start --password-file %d/myterm-runner\n\
                  Restart=on-failure\nRestartSec=30\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\n\
                  ReadWritePaths={home}\n\n[Install]\nWantedBy=multi-user.target",
                 home = jobs::runner_home().display()

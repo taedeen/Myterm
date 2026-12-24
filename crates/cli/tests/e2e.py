@@ -136,14 +136,15 @@ def runner_jobs():
         ("Master password: ", PASSWORD + "\r"),
         ("SSH certificate issued", None),
     ])
-    assert os.path.exists(os.path.join(R, "meta.json")), "runner join should use the runner folder"
+    with open(os.path.join(R, "meta.json")) as f:
+        rid = json.load(f)["deviceId"]
     devices = run(A, ["devices"])
     assert "MyTerm runner on" in devices, devices
 
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 75))
-    run(A, ["jobs", "add", "e2e-once", "--command", "echo once-$((6*7))", "--tag", "e2e", "--at", at, "--runner", "runner"])
+    run(A, ["jobs", "add", "e2e-once", "--command", "echo once-$((6*7))", "--tag", "e2e", "--at", at, "--runner", rid])
     run(A, ["jobs", "add", "e2e-yearly", "--command", "echo now-$((6*7)); uname -s", "--host", "loc",
-            "--cron", "0 4 1 1 *", "--tz", "Europe/London", "--runner", "runner"])
+            "--cron", "0 4 1 1 *", "--tz", "Europe/London", "--runner", rid])
     out = run(A, ["jobs", "list"])
     assert "e2e-once" in out and "e2e-yearly" in out, out
 

@@ -269,8 +269,11 @@ fn lock_approvals() -> Result<fs::File> {
 
 /// Why a job can't run now, or None when its approval covers what would run.
 pub fn approval_problem(job: &JobDto, r: &Resolved, at: i64) -> Option<String> {
-    let approvals = read_json("approvals.json");
-    let Some(a) = approvals.get(&job.id) else { return Some("needs approval on the runner".into()) };
+    approval_problem_in(read_json("approvals.json").get(&job.id), r, at)
+}
+
+fn approval_problem_in(a: Option<&Value>, r: &Resolved, at: i64) -> Option<String> {
+    let Some(a) = a else { return Some("needs approval on the runner".into()) };
     if a["core"].as_str() != Some(r.core.as_str()) {
         return Some("changed since it was approved: approve it again".into());
     }
@@ -327,6 +330,67 @@ pub struct Runner {
     pub me: String,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    Nothing,
+    Run,
+    /// Due at this time but too late to run now.
+    Missed(i64),
+}
+
+/// What a job's runner does at time `t`, advancing its state (next run,
+/// "run now" seen) as if it's done.
+pub fn plan(s: &mut Map<String, Value>, job: &JobDto, schedule: &Schedule, t: i64) -> Plan {
+    let seen = s.get("run_now_seen").and_then(Value::as_u64).unwrap_or(0);
+    // A request is honoured once, and only while fresh (not one a restarted
+    // runner finds from days ago).
+    let by_hand = job.run_now > seen && job.enabled && t - job.run_now as i64 <= RUN_NOW_FRESH;
+    if job.run_now > seen {
+        s.insert("run_now_seen".into(), json!(job.run_now));
+    }
+    if !s.contains_key("next") {
+        // First sight of this job: repeating jobs start from now, a one-off
+        // keeps its time (it may already be past).
+        let first = match schedule {
+            Schedule::Once(at) => *at,
+            _ => schedule.next_after(t).unwrap_or(0),
+        };
+        s.insert("next".into(), json!(first));
+    }
+    let due = s["next"].as_i64().unwrap_or(0);
+    let scheduled = job.enabled && due > 0 && due <= t;
+    if scheduled {
+        // A one-off's next_after is None: 0, so it never runs again.
+        s.insert("next".into(), json!(schedule.next_after(t.max(due)).unwrap_or(0)));
+    }
+    match (scheduled, by_hand) {
+        (_, true) => Plan::Run,
+        (true, false) if t - due > LATE_LIMIT => Plan::Missed(due),
+        (true, false) => Plan::Run,
+        _ => Plan::Nothing,
+    }
+}
+
+/// Holds runner.lock while a runner runs, so two can't share a folder.
+pub fn lock_runner() -> Result<fs::File> {
+    let dir = runner_home();
+    fs::create_dir_all(&dir)?;
+    let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("runner.lock"))?;
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        bail!("a runner is already running from {} (in tmux, or as the systemd service?)", dir.display());
+    }
+    Ok(f)
+}
+
+/// Whether a runner is running from this folder now.
+pub fn runner_running() -> bool {
+    match lock_runner() {
+        Ok(_) => false, // dropped: unlocked again
+        Err(_) => runner_home().join("runner.lock").exists(),
+    }
+}
+
 /// How long a "run now" request stays good (seconds).
 const RUN_NOW_FRESH: i64 = 15 * 60;
 
@@ -368,7 +432,14 @@ impl Runner {
         }
         let jobs: Vec<JobDto> = self.store.engine.list_jobs().into_iter().filter(|j| j.runner == self.me).collect();
         for job in jobs {
-            changed |= self.one(job, t).await?;
+            let name = job.name.clone();
+            match self.one(job, t).await {
+                Ok(c) => changed |= c,
+                Err(e) => {
+                    eprintln!("[{}] {name}: {e:#}", fmt(now()));
+                    changed = true;
+                }
+            }
         }
         Ok(changed)
     }
@@ -384,39 +455,19 @@ impl Runner {
                 return Ok(false);
             }
         };
-        let (due, by_hand) = {
-            let s = self.st(&job.id);
-            let seen = s.get("run_now_seen").and_then(Value::as_u64).unwrap_or(0);
-            // A request is honoured once, and only while fresh (not one a
-            // restarted runner finds from days ago).
-            let by_hand = job.run_now > seen && job.enabled && t - job.run_now as i64 <= RUN_NOW_FRESH;
-            if !s.contains_key("next") {
-                // First sight of this job: repeating jobs start from now, a
-                // one-off keeps its time (it may already be past).
-                let first = match schedule {
-                    Schedule::Once(at) => at,
-                    _ => schedule.next_after(t).unwrap_or(0),
-                };
-                s.insert("next".into(), json!(first));
-            }
-            (s["next"].as_i64().unwrap_or(0), by_hand)
-        };
-        if by_hand {
-            self.st(&job.id).insert("run_now_seen".into(), json!(job.run_now));
-        }
-        let scheduled = job.enabled && due > 0 && due <= t;
+        let action = plan(self.st(&job.id), &job, &schedule, t);
         let mut changed = false;
-        if scheduled || by_hand {
+        if action != Plan::Nothing {
             changed = true;
-            if scheduled && t - due > LATE_LIMIT && !by_hand {
-                let data = run_record(&job, "missed", "the runner was off or locked at the time", due, t, vec![]);
-                self.record(&job, data, "missed", &format!("due {}", fmt(due)))?;
-            } else {
-                self.run(&job, t).await?;
-            }
-            if scheduled {
-                let next = schedule.next_after(t.max(due)).unwrap_or(0);
-                self.st(&job.id).insert("next".into(), json!(next));
+            // The advanced state is on disk before anything runs: a runner
+            // killed mid-run misses that run rather than repeating it.
+            write_state(&self.state)?;
+            match action {
+                Plan::Missed(due) => {
+                    let data = run_record(&job, "missed", "the runner was off or locked at the time", due, t, vec![]);
+                    self.record(&job, data, "missed", &format!("due {}", fmt(due)))?;
+                }
+                _ => self.run(&job, t).await?,
             }
         }
         // The next run time, for the apps (0 when disabled or finished).
@@ -605,6 +656,107 @@ pub fn webhook() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn host(id: &str) -> HostDto {
+        HostDto {
+            id: id.into(),
+            label: id.into(),
+            address: "10.0.0.1".into(),
+            port: None,
+            username: "ops".into(),
+            group_id: None,
+            credential_id: None,
+            hardware_key_id: None,
+            tags: vec![],
+            os: None,
+            keybar_profile_id: None,
+            hardware_keys_only: None,
+            sync_history: None,
+            jump_chain: vec![],
+            use_certificate: Some(true),
+            persistent: None,
+            health_card: None,
+        }
+    }
+
+    fn resolved(schedule: &str, core: &str, routes: &[(&str, &str)]) -> Resolved {
+        Resolved {
+            command: "uptime".into(),
+            schedule: Schedule::parse(schedule).unwrap(),
+            hosts: routes.iter().map(|(id, _)| host(id)).collect(),
+            routes: routes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            core: core.into(),
+        }
+    }
+
+    #[test]
+    fn approvals_cover_exactly_what_was_approved() {
+        let t = at("2026-12-24T12:00:00Z");
+        let approval = |core: &str, from: i64, until: i64| json!({"core": core, "approved_at": from, "expires_at": until, "hosts": {"a": "ops@10.0.0.1:22"}});
+        let r = resolved("cron:CRON_TZ=UTC 0 3 * * *", "c1", &[("a", "ops@10.0.0.1:22")]);
+        assert_eq!(approval_problem_in(Some(&approval("c1", t, t + 86400)), &r, t), None);
+        assert!(approval_problem_in(None, &r, t).unwrap().contains("needs approval"));
+        // The command, schedule or runner changed.
+        assert!(approval_problem_in(Some(&approval("c2", t, t + 86400)), &r, t).unwrap().contains("changed"));
+        // Expired.
+        assert!(approval_problem_in(Some(&approval("c1", t - 2 * 86400, t - 1)), &r, t).unwrap().contains("expired"));
+        // Longer than allowed: 365 days repeating, 96 hours one-off.
+        assert!(approval_problem_in(Some(&approval("c1", t, t + 366 * 86400)), &r, t).unwrap().contains("longer"));
+        let once = resolved("once:2026-12-25T03:00:00Z", "c1", &[("a", "ops@10.0.0.1:22")]);
+        assert!(approval_problem_in(Some(&approval("c1", t, t + 97 * 3600)), &once, t).unwrap().contains("longer"));
+        assert_eq!(approval_problem_in(Some(&approval("c1", t, t + 96 * 3600)), &once, t), None);
+        // A host's address (or jump path) changed, or a host was added.
+        let moved = resolved("cron:CRON_TZ=UTC 0 3 * * *", "c1", &[("a", "ops@10.0.0.9:22")]);
+        assert!(approval_problem_in(Some(&approval("c1", t, t + 86400)), &moved, t).unwrap().contains("a"));
+        let added = resolved("cron:CRON_TZ=UTC 0 3 * * *", "c1", &[("a", "ops@10.0.0.1:22"), ("b", "ops@10.0.0.2:22")]);
+        assert!(approval_problem_in(Some(&approval("c1", t, t + 86400)), &added, t).unwrap().contains("not approved for b"));
+    }
+
+    #[test]
+    fn plans_runs_misses_and_run_now() {
+        let job = |schedule: &str, run_now: u64| JobDto { schedule: schedule.into(), enabled: true, run_now, ..Default::default() };
+        let daily = Schedule::parse("cron:CRON_TZ=UTC 0 3 * * *").unwrap();
+        let j = job("cron:CRON_TZ=UTC 0 3 * * *", 0);
+
+        // First sight: starts from now, nothing runs.
+        let mut s = Map::new();
+        let t = at("2026-12-24T12:00:00Z");
+        assert_eq!(plan(&mut s, &j, &daily, t), Plan::Nothing);
+        assert_eq!(s["next"], json!(at("2026-12-25T03:00:00Z")));
+        // Due: runs, and moves to the next day.
+        assert_eq!(plan(&mut s, &j, &daily, at("2026-12-25T03:00:20Z")), Plan::Run);
+        assert_eq!(s["next"], json!(at("2026-12-26T03:00:00Z")));
+        assert_eq!(plan(&mut s, &j, &daily, at("2026-12-25T03:01:00Z")), Plan::Nothing);
+        // More than an hour late (runner was off): missed, once, then on schedule.
+        assert_eq!(plan(&mut s, &j, &daily, at("2026-12-26T05:00:00Z")), Plan::Missed(at("2026-12-26T03:00:00Z")));
+        assert_eq!(s["next"], json!(at("2026-12-27T03:00:00Z")));
+        assert_eq!(plan(&mut s, &j, &daily, at("2026-12-26T05:00:30Z")), Plan::Nothing);
+        // Disabled: never due.
+        let off = JobDto { enabled: false, ..j.clone() };
+        assert_eq!(plan(&mut s, &off, &daily, at("2026-12-27T03:00:10Z")), Plan::Nothing);
+
+        // Run now: once per request, only while fresh.
+        let t = at("2026-12-24T12:00:00Z");
+        let mut s = Map::new();
+        let asked = job("cron:CRON_TZ=UTC 0 3 * * *", (t - 30) as u64);
+        assert_eq!(plan(&mut s, &asked, &daily, t), Plan::Run);
+        assert_eq!(plan(&mut s, &asked, &daily, t + 20), Plan::Nothing);
+        let mut s = Map::new();
+        let stale = job("cron:CRON_TZ=UTC 0 3 * * *", (t - 3600) as u64);
+        assert_eq!(plan(&mut s, &stale, &daily, t), Plan::Nothing);
+        assert_eq!(plan(&mut s, &stale, &daily, t + 20), Plan::Nothing);
+
+        // A one-off runs once, even when first seen a little late, and never again.
+        let once = Schedule::parse("once:2026-12-24T12:00:00Z").unwrap();
+        let o = job("once:2026-12-24T12:00:00Z", 0);
+        let mut s = Map::new();
+        assert_eq!(plan(&mut s, &o, &once, t + 40), Plan::Run);
+        assert_eq!(s["next"], json!(0));
+        assert_eq!(plan(&mut s, &o, &once, t + 3 * 86400), Plan::Nothing);
+        // ...and one first seen hours late is missed, not run.
+        let mut s = Map::new();
+        assert_eq!(plan(&mut s, &o, &once, t + 2 * 3600), Plan::Missed(t));
+    }
 
     fn at(s: &str) -> i64 {
         DateTime::parse_from_rfc3339(s).unwrap().timestamp()

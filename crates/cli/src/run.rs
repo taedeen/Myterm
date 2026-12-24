@@ -59,7 +59,8 @@ async fn one(store: &Store, h: &HostDto, command: String, timeout: u64, tty: boo
     let events: myterm_ffi::native::EventFn = Arc::new(move |e| {
         let _ = tx.send(e);
     });
-    if let Err(e) = store
+    // Connecting counts towards the timeout too (a host that never answers).
+    let connect = store
         .engine
         .connect_native(
             h.id.clone(),
@@ -70,11 +71,17 @@ async fn one(store: &Store, h: &HostDto, command: String, timeout: u64, tty: boo
             events,
             Arc::new(TtyPrompt { interactive: false }),
             myterm_ffi::native::no_hardware_signer(),
-        )
-        .await
-    {
-        o.error = Some(e.to_string());
-        return o;
+        );
+    match tokio::time::timeout(Duration::from_secs(timeout), connect).await {
+        Err(_) => {
+            o.error = Some(format!("timed out connecting after {timeout}s"));
+            return o;
+        }
+        Ok(Err(e)) => {
+            o.error = Some(e.to_string());
+            return o;
+        }
+        Ok(Ok(_)) => {}
     }
     let mut bytes = Vec::new();
     let mut session = None;
