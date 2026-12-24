@@ -41,7 +41,8 @@ Windows, iOS.
   certificates scope), never on the sync server, which can't read the vault.
   A new or changed job runs only once approved: on your phone (a Keystore key
   behind a fingerprint, which the runner has pinned) or on the runner itself,
-  and approvals expire after at most 96 hours (one tap renews them).
+  and approvals expire: one-off jobs after at most 96 hours, repeating jobs
+  after at most 365 days, with warnings beforehand and one-tap renewal.
   Every approval and run is audit-logged. Also "broadcast later" in the apps (one-off, at a time, while
   open). Design: docs/scheduled-broadcast.md.
 

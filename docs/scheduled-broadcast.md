@@ -105,18 +105,31 @@ job, another runner or an edited version of the same job.
 - Removing a host from the job, or disabling it, needs no approval. Anything
   that widens it (a host or tag added, the command, schedule or runner changed)
   changes the fingerprint and needs a new one.
-- **Approvals expire after at most 96 hours.** The phone signs the expiry time
-  with the rest, and the runner refuses any approval whose expiry is more than
-  96 hours after its approval time, or has passed by its own clock. A shorter
-  time can be chosen when approving (1 h, 24 h, 96 h). So a job can't keep
-  running for weeks on an approval nobody remembers giving, and a stolen
-  approval is useless within four days.
-- **Renewing.** A recurring job needs approving again at least every 96 hours.
-  The phone shows **Approval expires in 12 h** for jobs due to run after their
-  approval ends, and one tap (with a fingerprint) renews every job of the same
-  runner that hasn't changed since it was last approved. A run that falls after
-  the approval has expired is recorded as **Not run: approval expired**, and
-  the failure alert says so.
+- **Approvals expire.** The phone signs the expiry time with the rest, and the
+  runner checks it against the job's schedule, which is part of the signed
+  fingerprint, so it can't be stretched by editing either:
+
+  | Job | Longest approval | Choices when approving |
+  | --- | --- | --- |
+  | One-off (`once:`) | 96 hours | 1 h, 24 h, 96 h |
+  | Repeating (cron) | 365 days | 7 days, 30 days, 90 days, 365 days |
+
+  The runner refuses an approval whose expiry is past the longest for its kind,
+  or has passed by the runner's own clock. A repeating job keeps its original
+  approval for its whole life, up to 365 days, as long as it isn't changed.
+- **Warnings before expiry**, on the Jobs screen, as a phone notification and
+  in the runner's alert webhook:
+
+  | Job | Warned |
+  | --- | --- |
+  | Repeating | 30 days, 7 days and 1 day before, and at the last run before expiry ("this is the last run before its approval ends") |
+  | One-off | 12 hours before, if it's due after the approval ends |
+
+  Each warning names the job, the runner and the expiry date. **Renew** (with a
+  fingerprint) signs a fresh approval for the same fingerprint; one tap can
+  renew every unchanged job of a runner whose approval ends within 30 days.
+- **When it lapses**, the job stays, marked **Approval expired**; runs are
+  recorded as **Not run: approval expired**, and the failure alert says so.
 - Approvals made on the runner with `myterm jobs approve` expire the same way.
 - Each approval is written to the approver's and the runner's audit logs.
 - Hosts marked **Confirm before connect** (backlog) are never run on a schedule.
@@ -174,4 +187,5 @@ job, another runner or an edited version of the same job.
 - Should a snippet-based job follow snippet edits (re-approval on each change)
   or copy the command at approval time? Proposed: follow, so the fingerprint
   includes the snippet's body.
-- Decided: approvals expire after at most 96 hours.
+- Decided: approvals expire after at most 96 hours for one-off jobs and 365
+  days for repeating jobs, with warnings before expiry.
