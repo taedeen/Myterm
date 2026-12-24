@@ -66,17 +66,45 @@ Old clients ignore both kinds, as with every new field so far.
 ## Approval: a synced job must not run unasked
 
 Jobs sync to every device, so a compromised or careless device could otherwise
-schedule `rm -rf` on every server. The same rule as run-on-connect snippets
-applies, but on the runner:
+schedule `rm -rf` on every server. Sync alone must never be enough to make a
+runner run something new. A job runs only with an approval the runner can
+check for itself.
 
-- The runner keeps a local list of approved fingerprints, which isn't synced.
-- A new or changed job waits as **Needs approval** until someone runs, on the
-  runner, `myterm jobs approve <job>`. That shows the command, the hosts and the
-  schedule. Or they approve it from a device that holds the runner's approval
-  key (a later step, not in the first version).
-- The apps show the waiting state and the command to run.
+**Approvers.** An approver is a device the runner has been told to trust,
+normally your phone.
+
+- Each approver has an **approval key**, an ECDSA P-256 key made in Android's
+  Keystore (StrongBox where the phone has it), which never leaves the phone and
+  signs only after a fingerprint or face check. This uses the same Keystore
+  code as the hardware SSH keys. On Windows, a TPM key once TPM keys land; until
+  then Windows can't approve.
+- The runner pins approver public keys locally, never from sync: on the runner,
+  `myterm runner trust <device>` shows the key's fingerprint, which you compare
+  with the one under Settings → This device → Approval key on the phone. A
+  compromised device can't add itself as an approver through sync.
+- Revoking a device in MyTerm also takes away its approvals: the runner checks
+  the synced device list, which can only remove trust, never add it.
+
+**Approving.** A new or changed job shows on the phone as **Needs approval**
+with the command, every target host, the schedule and the runner. **Approve**
+asks for a fingerprint, then signs:
+
+```
+"myterm-job-approval-v1" || runner device id || job id || job fingerprint
+```
+
+and syncs a `job_approval` record (job id, fingerprint, approver device id,
+signature, time). The runner runs a job only if it holds a valid signature for
+that exact fingerprint, from a pinned and not revoked approver. Because the
+signature covers the runner and the fingerprint, it can't be moved to another
+job, another runner or an edited version of the same job.
+
+- `myterm jobs approve <job>` on the runner itself also works (it's local, so it
+  needs no signature), for when no phone is at hand.
 - Removing a host from the job, or disabling it, needs no approval. Anything
-  that widens it (a host added, the command changed) does.
+  that widens it (a host or tag added, the command, schedule or runner changed)
+  changes the fingerprint and needs a new one.
+- Each approval is written to the approver's and the runner's audit logs.
 - Hosts marked **Confirm before connect** (backlog) are never run on a schedule.
 
 ## Running
@@ -111,19 +139,20 @@ applies, but on the runner:
   `--allow-wide`.
 - A runner can be limited to tags (`myterm runner --tags lab`) so a job can't
   reach hosts outside them, even if approved.
-- "Run now" on a phone asks the runner over sync. It runs only an already
-  approved fingerprint.
+- "Run now" on a phone asks the runner over sync. It runs only a fingerprint that
+  already has a valid approval.
 
 ## Steps
 
 1. **Broadcast later** in the apps (small, no sync change).
 2. Core: `Job`/`JobRun` types, fingerprint, schedule parser and next-run
    calculation, with tests (time zones, daylight saving, missed runs).
-3. FFI: job and run records, approval state, `AuditKind::JobRun`.
-4. CLI: `myterm jobs …` and `myterm runner` (systemd unit, `--tags`),
-   reusing `run::run`.
-5. Apps: Jobs screen (create, edit, history, output), the "needs approval"
-   state, run now.
+3. FFI: job, run and approval records, signature check, `AuditKind::JobRun`
+   and `AuditKind::JobApproved`.
+4. CLI: `myterm jobs …`, `myterm runner` (systemd unit, `--tags`) and
+   `myterm runner trust`, reusing `run::run`.
+5. Apps: Jobs screen (create, edit, history, output); approval keys in Android
+   Keystore behind a biometric check; Approve; run now.
 6. Alerts by webhook; user guide section; screenshots.
 
 ## Open questions
@@ -131,5 +160,6 @@ applies, but on the runner:
 - Should a snippet-based job follow snippet edits (re-approval on each change)
   or copy the command at approval time? Proposed: follow, so the fingerprint
   includes the snippet's body.
-- Approval from a phone, signed with a key held only by chosen devices, so a
-  headless runner can be approved without SSH. Proposed for a later version.
+- Should an approval expire (for example after 90 days, so long-forgotten jobs
+  stop until someone looks at them again)? Proposed: no expiry by default, with
+  an optional per-runner maximum age.

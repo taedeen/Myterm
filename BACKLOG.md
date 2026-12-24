@@ -39,8 +39,9 @@ Windows, iOS.
   per host, a run history synced to every device, alerts on failure. Jobs run
   on a runner device (`myterm` on an always-on Linux box with hosts and
   certificates scope), never on the sync server, which can't read the vault.
-  Each runner approves a new or changed job before it runs; every run is
-  audit-logged. Also "broadcast later" in the apps (one-off, at a time, while
+  A new or changed job runs only once approved: on your phone (a Keystore key
+  behind a fingerprint, which the runner has pinned) or on the runner itself.
+  Every approval and run is audit-logged. Also "broadcast later" in the apps (one-off, at a time, while
   open). Design: docs/scheduled-broadcast.md.
 
 ## Security
