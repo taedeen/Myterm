@@ -184,7 +184,7 @@ fn base(store: &Store) -> Result<String> {
 pub fn sync_now(store: &mut Store) -> Result<String> {
     let base = base(store)?;
     if store.meta.get("syncMoved").and_then(Value::as_bool) == Some(true) {
-        bail!("a device was revoked on another device, so your vault has a new key: run `myterm join` again");
+        bail!("your vault has a new key (a device was revoked, or the master password was changed, on another device): run `myterm join` again");
     }
     let id = store.engine.sync_identity()?;
     let (device, name) = (store.device_id(), store.device_name());
@@ -259,7 +259,7 @@ fn explain(store: &mut Store, e: anyhow::Error) -> anyhow::Error {
         if h.status == 410 && h.body["moved"].as_bool() == Some(true) {
             store.meta.insert("syncMoved".into(), json!(true));
             let _ = store.write_meta();
-            return anyhow!("a device was revoked on another device, so your vault has a new key: run `myterm join` again");
+            return anyhow!("your vault has a new key (a device was revoked, or the master password was changed, on another device): run `myterm join` again");
         }
         if h.status == 401 {
             return anyhow!("the sync server rejected this vault (deleted or reset?): run `myterm join` again");

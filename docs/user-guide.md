@@ -642,8 +642,15 @@ the right vault.
 **"The server rejected this vault".** The vault was deleted or the server
 reset: Stop syncing and set up sync again.
 
-**"Your vault has a new key".** A device was revoked elsewhere: enter the
-master password when asked (the new one, if it was changed).
+**"Your vault has a new key".** A device was revoked, or the master password
+was changed, on another device: enter the master password when asked (the new
+one, if it was changed). On Linux, run `myterm join` again.
+
+**Forgotten master password.** It can't be recovered, but a device that's
+still unlocked (by fingerprint, face or Windows Hello) can set a new one:
+Settings → **Set a new master password**. Your vault gets a new key under the
+new password, and your other devices and `myterm` on Linux join again with it.
+If no device is unlocked, the vault can't be opened: start a new one.
 
 **Sync shows nothing new after a server reset.** Settings → Sync → Resend
 everything.

@@ -914,6 +914,24 @@ impl MyTerm {
             anyhow::bail!("that password is for a different vault");
         }
         let password = new_password.filter(|p| !p.is_empty()).unwrap_or(master_password);
+        Self::new_rotation(&password)
+    }
+
+    /// A forgotten master password: a new vault key wrapped with a new
+    /// password, from a device where the vault is already unlocked (by
+    /// biometrics). Then the same steps as revoking: the server's successor
+    /// vault, `apply_key_rotation`, and the other devices join again.
+    pub fn prepare_key_rotation_unlocked(&self, new_password: String) -> anyhow::Result<KeyRotation> {
+        if new_password.chars().count() < 12 {
+            anyhow::bail!("use at least 12 characters");
+        }
+        if !self.is_unlocked() {
+            anyhow::bail!("unlock the vault first");
+        }
+        Self::new_rotation(&new_password)
+    }
+
+    fn new_rotation(password: &str) -> anyhow::Result<KeyRotation> {
         // Mobile parameters: every device, phones included, unwraps this copy.
         let params = KdfParams::mobile();
         let kek = vault::derive_password_key(password.as_bytes(), &params)?;

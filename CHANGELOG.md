@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.2
+
+- **Set a new master password, also if you've forgotten it.** Settings → Set a
+  new master password, on a device where the vault is unlocked (fingerprint,
+  face or Windows Hello). After a biometric check your vault gets a new key
+  under the new password; the sync server moves to it and your other devices
+  join again with the new password (on Linux: `myterm join`). The old
+  password stops working everywhere.
+
 ## 0.7.1
 
 Scheduled jobs on the phone. **Before you use it, upgrade `myterm` on your
