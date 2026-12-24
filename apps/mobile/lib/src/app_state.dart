@@ -8,6 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'broadcast_later.dart';
 import 'native.dart';
 import 'rust/api.dart';
 import 'rust/frb_generated.dart';
@@ -290,6 +291,7 @@ class AppState extends ChangeNotifier {
     s.disconnect();
     sessions.remove(s);
     broadcast.remove(s);
+    broadcastLater.tick(); // cancels a waiting command that included it
     s.release();
     Native.keepAlive(liveCount);
     notifyListeners();
@@ -305,8 +307,17 @@ class AppState extends ChangeNotifier {
       ..clear()
       ..addAll(group.where((s) => sessions.contains(s)));
     if (broadcast.length < 2) broadcast.clear();
+    broadcastLater.groupChanged(broadcast);
     notifyListeners();
   }
+
+  /// "Send at…" from the Broadcast sheet: one command typed into the
+  /// picked sessions at a set time, on this device (the app must stay open).
+  late final BroadcastLater<TerminalSession> broadcastLater = BroadcastLater<TerminalSession>(
+    isLive: (s) => sessions.contains(s) && s.isLive && !s.ended,
+    sendTo: (s, cmd) => s.send(Uint8List.fromList(utf8.encode('$cmd\r')), mirror: false),
+    describe: (s) => s.host.label.isEmpty ? s.host.address : s.host.label,
+  );
 
   /// tmux session name for a persistent session: myterm-1, myterm-2, ... per
   /// host, reusing the lowest free number, so tab 1 on the phone and tab 1

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import '../app_state.dart';
+import '../broadcast_later.dart';
 import '../native.dart';
 import '../rust/api.dart';
 import '../terminal_find.dart';
@@ -533,6 +534,16 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ..addAll(live)),
                 child: const Text('All'),
               ),
+              TextButton.icon(
+                icon: const Icon(Icons.schedule, size: 18),
+                onPressed: picked.isEmpty || picked.any((x) => !x.isLive)
+                    ? null
+                    : () async {
+                        Navigator.pop(ctx);
+                        await _sendLater(picked.toList());
+                      },
+                label: const Text('Send at…'),
+              ),
               TextButton(
                 onPressed: () {
                   st.setBroadcast(const []);
@@ -553,6 +564,131 @@ class _TerminalScreenState extends State<TerminalScreen> {
           ]),
         ),
       ),
+    );
+  }
+
+  /// Broadcast later: one command typed into [targets] at a chosen time.
+  Future<void> _sendLater(List<TerminalSession> targets) async {
+    final later = widget.state.broadcastLater;
+    final cmd = TextEditingController();
+    Duration? after = const Duration(minutes: 5);
+    TimeOfDay? atTime;
+    String? error;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          DateTime when() {
+            final now = later.now;
+            if (atTime != null) return nextAt(now, atTime!.hour, atTime!.minute);
+            return now.add(after!);
+          }
+
+          String hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+          final t = when();
+          final tomorrow = t.day != later.now.day;
+          return AlertDialog(
+            title: Text('Send to ${targets.length} session${targets.length == 1 ? '' : 's'} later'),
+            content: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                TextField(
+                  controller: cmd,
+                  autofocus: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                  decoration: InputDecoration(labelText: 'Command', hintText: 'sudo apt upgrade -y', errorText: error),
+                ),
+                const SizedBox(height: 12),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  for (final d in const [Duration(minutes: 1), Duration(minutes: 5), Duration(minutes: 15), Duration(hours: 1)])
+                    ChoiceChip(
+                      label: Text(d.inHours > 0 ? 'In ${d.inHours} h' : 'In ${d.inMinutes} min'),
+                      selected: atTime == null && after == d,
+                      onSelected: (_) => setD(() {
+                        after = d;
+                        atTime = null;
+                      }),
+                    ),
+                  ChoiceChip(
+                    label: Text(atTime == null ? 'At a time…' : 'At ${atTime!.format(ctx)}'),
+                    selected: atTime != null,
+                    onSelected: (_) async {
+                      final picked = await showTimePicker(context: ctx, initialTime: TimeOfDay.fromDateTime(later.now.add(const Duration(hours: 1))));
+                      if (picked != null) setD(() => atTime = picked);
+                    },
+                  ),
+                ]),
+                const SizedBox(height: 12),
+                Text('Sends at ${hm(t)}${tomorrow ? ' tomorrow' : ''} to: ${targets.map((x) => _SessionTabs.titleFor(widget.state.sessions, x)).join(', ')}.'),
+                const SizedBox(height: 8),
+                Text(
+                  'Keep MyTerm open (in the background is fine). It\'s cancelled, not sent, if a session disconnects, '
+                  'the broadcast group changes, or the phone can\'t send it within 30 seconds of the time.',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(
+                onPressed: () {
+                  try {
+                    later.schedule(cmd.text, when(), targets);
+                    Navigator.pop(ctx, true);
+                  } on ArgumentError catch (e) {
+                    setD(() => error = e.message.toString());
+                  }
+                },
+                child: const Text('Schedule'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    cmd.dispose();
+    if (ok == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Scheduled: the countdown shows above the terminal.')));
+    }
+  }
+
+  Widget _laterBanner(TerminalSession s) {
+    final later = widget.state.broadcastLater;
+    final p = later.pending;
+    if (p != null && later.waitingFor(s)) {
+      return Material(
+        color: Colors.lightBlue.shade800,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(children: [
+            const Icon(Icons.schedule, size: 16, color: Colors.white),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${p.command}  →  ${p.targets.length} session${p.targets.length == 1 ? '' : 's'} in ${countdown(later.remaining ?? Duration.zero)}',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: later.cancel,
+              child: const Text('Cancel'),
+            ),
+          ]),
+        ),
+      );
+    }
+    final r = later.result;
+    if (r == null) return const SizedBox.shrink();
+    return MaterialBanner(
+      content: Text(r),
+      actions: [TextButton(onPressed: later.clearResult, child: const Text('OK'))],
     );
   }
 
@@ -612,7 +748,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       backgroundColor: const Color(0xFF151827),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: Listenable.merge([..._panes, widget.state]),
+          listenable: Listenable.merge([..._panes, widget.state, widget.state.broadcastLater]),
           builder: (context, _) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (s.status.isNotEmpty)
               MaterialBanner(
@@ -650,6 +786,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   ),
                 ),
               ),
+            _laterBanner(s),
             if (s.host.healthCard == true && !s.healthDismissed && (s.health != null || s.healthLoading || s.healthError != null))
               _healthCard(s),
             if (_searching) _searchBar(),

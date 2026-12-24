@@ -313,6 +313,15 @@ fn sync_quietly(store: &mut Store) {
     }
 }
 
+/// Syncs now, whenever the last sync was (jobs and runner commands).
+fn sync_fresh(store: &mut Store) {
+    if store.str("syncUrl").is_some() {
+        if let Err(e) = sync::sync_now(store) {
+            eprintln!("(sync: {e})");
+        }
+    }
+}
+
 fn find_host(hosts: &[HostDto], name: &str) -> Result<HostDto> {
     let n = name.to_lowercase();
     if let Some(h) = hosts.iter().find(|h| h.label.to_lowercase() == n || h.address.to_lowercase() == n || h.id == name) {
@@ -378,10 +387,7 @@ fn real_main(cli: Cli) -> Result<u8> {
     match cli.command {
         None => {
             unlock(&store)?;
-            if !jobs::runner_running() {
-                // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
-            }
+            sync_quietly(&mut store);
             let mut hosts = store.engine.list_hosts();
             hosts.sort_by_key(|h| h.label.to_lowercase());
             if hosts.is_empty() {
@@ -523,10 +529,7 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Hosts { filter, json }) => {
             unlock(&store)?;
-            if !jobs::runner_running() {
-                // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
-            }
+            sync_quietly(&mut store);
             let all = store.engine.list_hosts();
             let words = filter.join(" ").to_lowercase();
             let mut hosts: Vec<&HostDto> = all
@@ -567,10 +570,7 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Ssh { host, tmux, no_tmux, command }) => {
             unlock(&store)?;
-            if !jobs::runner_running() {
-                // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
-            }
+            sync_quietly(&mut store);
             let h = find_host(&store.engine.list_hosts(), &host)?;
             if !command.is_empty() {
                 let store = Arc::new(store);
@@ -589,10 +589,7 @@ fn real_main(cli: Cli) -> Result<u8> {
         }
         Some(Cmd::Run { command, hosts, tag, parallel, prefix, timeout }) => {
             unlock(&store)?;
-            if !jobs::runner_running() {
-                // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
-            }
+            sync_quietly(&mut store);
             let selected = select_hosts(&store.engine.list_hosts(), &hosts, &tag)?;
             let store = Arc::new(store);
             let outcomes = block_on(run::run(store.clone(), selected, command, parallel, timeout, true));
@@ -773,7 +770,7 @@ fn runner_name(devices: &[(String, String)], id: &str) -> String {
 
 fn jobs_cmd(store: &mut Store, cmd: JobsCmd) -> Result<u8> {
     unlock(store)?;
-    sync_quietly(store);
+    sync_fresh(store); // job state comes from the runner: always up to date
     let jobs = store.engine.list_jobs();
     match cmd {
         JobsCmd::Add { name, command, snippet, hosts, tags, at, cron, tz, runner, parallel, timeout, max_hosts, notify } => {
@@ -991,7 +988,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
             unlock(&store)?;
             if !jobs::runner_running() {
                 // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
+                sync_fresh(&mut store);
             }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job).map_err(|e| anyhow!("{e} on this runner (a new job arrives at the runner's next sync, within a minute)"))?;
@@ -1003,7 +1000,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
             unlock(&store)?;
             if !jobs::runner_running() {
                 // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
+                sync_fresh(&mut store);
             }
             let mine: Vec<JobDto> = store.engine.list_jobs().into_iter().filter(|j| j.runner == me).collect();
             let j = find_job(&mine, &job)?;
@@ -1014,7 +1011,7 @@ fn runner_cmd(mut store: Store, cmd: RunnerCmd) -> Result<u8> {
             unlock(&store)?;
             if !jobs::runner_running() {
                 // (A running runner owns the store and syncs it itself.)
-                sync_quietly(&mut store);
+                sync_fresh(&mut store);
             }
             println!("Runner {} ({}){}", store.device_name(), &me[..8], if jobs::runner_running() { ", running" } else { ", not running (myterm runner start)" });
             println!("Alerts: {}", jobs::webhook().unwrap_or_else(|| "none (myterm runner webhook URL)".into()));
