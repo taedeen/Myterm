@@ -104,7 +104,7 @@ Each device has its own key (never synced) and gets a short-lived certificate
 for it, so you don't copy public keys to servers, and a lost device's access
 ends when its last certificate expires (revoke it first so it can't renew).
 
-1. Turn it on in `server/.env` (then `upgrade.sh myterm-sync`):
+1. Turn it on in `server/.env` (then `upgrade.sh myterm-sync --force`):
    ```
    MYTERM_SYNC_CERT_PRINCIPALS=youruser,root  # login names certificates allow
    MYTERM_SYNC_CERT_HOURS=8                   # 1-168

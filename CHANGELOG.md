@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.3
+
+Server tools only; the apps, `myterm` and the sync server work as in 0.7.2.
+Get it on a server with `upgrade.sh --self-update`.
+
+- **`upgrade.sh` no longer rebuilds an app when nothing in it changed.** New
+  commits that only touch CI files, docs, `*.md` or `LICENSE` are fetched
+  without a backup, rebuild or restart. An app in a subfolder, such as the sync
+  server, is rebuilt only when that folder changes. Set `ignore` in
+  `apps.conf` to choose the paths; `--force` still rebuilds. `--list` says
+  when none of the new changes are in the app.
+- **Fixed in the guide:** after changing the sync server's `.env`, apply it
+  with `upgrade.sh myterm-sync --force`. Without `--force` nothing happened
+  when the server was already up to date.
+
 ## 0.7.2
 
 - **Set a new master password, also if you've forgotten it.** Settings → Set a

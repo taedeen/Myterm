@@ -4,7 +4,8 @@
 #
 #   upgrade.sh                    upgrade every app in the list (only those with something new)
 #   upgrade.sh myjam              upgrade one app
-#   upgrade.sh myjam --force      rebuild and restart even if already up to date
+#   upgrade.sh myjam --force      rebuild and restart even if nothing in the app changed (also
+#                                 applies a changed .env)
 #   upgrade.sh --list             show the apps, their versions and whether anything is new
 #   upgrade.sh --setup NAME       first install of an app: deploy key, clone, first start
 #   upgrade.sh --add NAME         copy an app's ready-made section from apps.conf.example into
@@ -17,7 +18,8 @@
 #
 # For each app it:
 #   1. refuses to run if the app's own files were changed by hand (your .env and data are separate),
-#   2. shows what's new on GitHub,
+#   2. shows what's new on GitHub; if only files outside the app changed (CI, docs), it takes
+#      them and stops there, without a backup, rebuild or restart,
 #   3. backs up the files listed in `backup` (SQLite databases copied consistently while running),
 #   4. fast-forwards to the new version and rebuilds/restarts its containers,
 #   5. waits for its health check, and prints how to go back if anything fails.
@@ -92,6 +94,19 @@ version_of() {  # version from `version = path:regex` (first capture group), els
     fi
   fi
   git -C "$(app_dir "$app")" rev-parse --short HEAD
+}
+
+# Do the changes on origin/BRANCH touch the app itself? Not when they're only in the `ignore`
+# paths or, with `subdir`, outside that folder. Any doubt (git fails) counts as yes.
+IGNORE_DEFAULT=".gitea .github docs *.md LICENSE"
+app_changed() {  # app_changed APP
+  local app="$1" sub pre="" p ignore=() spec=()
+  sub="$(get "$app" subdir)"
+  if [ -n "$sub" ]; then pre="${sub%/}/"; spec=("$pre"); else spec=("."); fi
+  read -ra ignore <<< "$(get "$app" ignore "$IGNORE_DEFAULT")"    # read: no filename expansion
+  for p in "${ignore[@]}"; do spec+=(":(exclude)$pre${p%/}"); done
+  # --no-renames: a file moved out of the app into docs/ still counts as a change.
+  ! git -C "$(app_dir "$app")" diff --quiet --no-renames HEAD "origin/$(branch "$app")" -- "${spec[@]}" 2>/dev/null
 }
 
 compose() {     # compose APP ARGS... (runs in the app's compose folder)
@@ -174,6 +189,12 @@ upgrade_app() {
   if [ "$new" -gt 0 ]; then
     note "what's new ($new change(s)):"
     git log --oneline --no-decorate "HEAD..origin/$br" | sed 's/^/    /'
+  fi
+
+  if [ "$force" != 1 ] && ! app_changed "$app"; then
+    git merge --ff-only --quiet "origin/$br" || { warn "  can't fast-forward (history changed upstream?)"; return 1; }
+    note "nothing in the app itself changed: files updated, no rebuild or restart (--force rebuilds anyway)"
+    return 0
   fi
 
   out="$(backup "$app" "$old_ver")"
@@ -412,7 +433,9 @@ list_apps() {
     fi
     if git -C "$dir" fetch --quiet origin "$br" 2>/dev/null; then
       n="$(git -C "$dir" rev-list --count "HEAD..origin/$br")"
-      [ "$n" -eq 0 ] && n="up to date" || n="$n new change(s)"
+      if [ "$n" -eq 0 ]; then n="up to date"
+      elif app_changed "$app"; then n="$n new change(s)"
+      else n="$n new change(s), none in the app"; fi
     else
       n="can't reach GitHub"
     fi
@@ -503,7 +526,7 @@ main() {
       --self-update) self_update; exit 0 ;;
       --setup) setup=next ;;
       --add) add=next ;;
-      -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
       -*) die "Unknown option $a (see --help)" ;;
       *) if [ "$setup" = next ]; then setup="$a"; elif [ "$add" = next ]; then add="$a"; else targets+=("$a"); fi ;;
     esac

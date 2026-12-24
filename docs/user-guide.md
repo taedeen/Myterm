@@ -93,7 +93,7 @@ grep MYTERM_SYNC_TOKEN ~/docker_volumes/myterm-sync/server/.env
 **Settings in `server/.env`.** After changing any of them, apply them with:
 
 ```
-upgrade.sh myterm-sync
+upgrade.sh myterm-sync --force
 ```
 
 | Setting | What it does |
@@ -105,7 +105,8 @@ upgrade.sh myterm-sync
 
 **Updates.** Each update backs up `.env` and `data/`, pulls the new version,
 rebuilds, waits for the health check and tells you how to go back if anything
-fails:
+fails. When a new version changes nothing in the server itself, it isn't
+rebuilt or restarted:
 
 ```
 upgrade.sh                # everything that has an update
@@ -547,7 +548,7 @@ and a lost device's access runs out by itself.
    then apply them:
 
    ```
-   upgrade.sh myterm-sync
+   upgrade.sh myterm-sync --force
    ```
 
 2. **Trust them on each server** (once per server). Either run this on that
@@ -674,7 +675,7 @@ myterm cert --trust
 the server's `.env`, then:
 
 ```
-upgrade.sh myterm-sync
+upgrade.sh myterm-sync --force
 ```
 
 **`upgrade.sh --add myterm-cli` can't download (error 401).** GitHub rejected

@@ -81,7 +81,7 @@ old `~/bin/fetch-apk.sh` and `deploy-apk.sh` aren't touched; the new
 ```sh
 upgrade.sh                  # upgrade every app that has something new
 upgrade.sh myterm-sync      # just one
-upgrade.sh myjam --force    # rebuild and restart even if up to date
+upgrade.sh myjam --force    # rebuild and restart even if up to date (also after editing .env)
 upgrade.sh --list           # versions, and what's new on GitHub
 upgrade.sh --setup NAME     # first install: deploy key, clone, first start
 upgrade.sh --self-update    # update upgrade.sh and deploy-apk.sh themselves
@@ -90,6 +90,10 @@ upgrade.sh --self-update    # update upgrade.sh and deploy-apk.sh themselves
 For each app it:
 - refuses to run if the app's files were edited by hand;
 - shows what's new;
+- if nothing in the app itself changed, takes the new files and stops there: no
+  backup, rebuild or restart. That means changes only in CI files, `docs/`,
+  `*.md` or `LICENSE` (set `ignore` in `apps.conf` for other paths), or, for an
+  app with a `subdir`, only outside that folder;
 - backs up the files listed in `backup`, with SQLite databases snapshotted
   consistently;
 - fast-forwards, rebuilds, and waits for the health check.

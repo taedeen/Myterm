@@ -9,6 +9,9 @@
 #   subdir      Optional: only this folder of the repository is checked out, and Docker Compose
 #               runs there (for repos holding more than one app, e.g. MyTerm's server/).
 #   version     Optional: FILE:REGEX, first capture group = version. Default: the commit.
+#   ignore      Optional: paths that don't affect the running app. When nothing else changed, the
+#               app isn't rebuilt or restarted. Folders, or patterns such as *.md (any depth),
+#               relative to dir (or subdir). Default: .gitea .github docs *.md LICENSE
 #   backup      Files and folders (relative to dir) to back up before each upgrade.
 #               SQLite *.db files inside are snapshotted consistently with sqlite3 if installed.
 #   health      http:URL | log:SERVICE:TEXT ({version} = new version) | container:NAME

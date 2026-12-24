@@ -50,6 +50,8 @@ jobs:
       - name: Unit and HTTP tests
         working-directory: server
         run: python -m unittest discover -s tests -v
+      - name: upgrade.sh tests
+        run: bash deploy/tests/upgrade_test.sh
       - name: Build image and smoke-test it
         working-directory: server
         run: |
