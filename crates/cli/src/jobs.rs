@@ -178,53 +178,13 @@ pub struct Resolved {
 }
 
 pub fn resolve(store: &Store, job: &JobDto) -> Result<Resolved> {
-    let command = if job.snippet_id.is_empty() {
-        job.command.clone()
-    } else {
-        let s = store
-            .engine
-            .list_snippets()
-            .into_iter()
-            .find(|s| s.id == job.snippet_id)
-            .ok_or_else(|| anyhow!("its snippet was deleted"))?;
-        if !s.params.is_empty() {
-            bail!("its snippet asks for values ({{{{{}}}}}), which a scheduled job can't give", s.params.join("}}, {{"));
-        }
-        s.body
-    };
-    if command.trim().is_empty() {
-        bail!("it has no command");
-    }
+    // The same plan the phone shows and signs (crates/ffi plan_job).
+    let plan = store.engine.plan_job(job.clone())?;
     let schedule = Schedule::parse(&job.schedule)?;
     let all = store.engine.list_hosts();
-    let mut hosts: Vec<HostDto> = Vec::new();
-    for id in &job.host_ids {
-        if let Some(h) = all.iter().find(|h| &h.id == id) {
-            if !hosts.iter().any(|x| x.id == h.id) {
-                hosts.push(h.clone_dto());
-            }
-        }
-    }
-    for t in &job.tags {
-        let t = t.to_lowercase();
-        for h in all.iter().filter(|h| h.tags.iter().any(|x| x.to_lowercase() == t)) {
-            if !hosts.iter().any(|x| x.id == h.id) {
-                hosts.push(h.clone_dto());
-            }
-        }
-    }
-    if hosts.is_empty() {
-        bail!("none of its hosts exist any more");
-    }
-    if hosts.len() as u32 > job.max_hosts {
-        bail!("it reaches {} hosts, more than its limit of {}", hosts.len(), job.max_hosts);
-    }
-    let mut routes = BTreeMap::new();
-    for h in &hosts {
-        routes.insert(h.id.clone(), store.engine.host_route(h.id.clone())?.join(">"));
-    }
-    let core = myterm_core::sha256::hex(format!("myterm-job-v1\n{command}\n{}\n{}", job.schedule.trim(), job.runner).as_bytes());
-    Ok(Resolved { command, schedule, hosts, routes, core })
+    let hosts: Vec<HostDto> = plan.hosts.iter().filter_map(|p| all.iter().find(|h| h.id == p.id).map(|h| h.clone_dto())).collect();
+    let routes = plan.hosts.iter().map(|h| (h.id.clone(), h.route.clone())).collect();
+    Ok(Resolved { command: plan.command, schedule, hosts, routes, core: plan.core })
 }
 
 // ------------------------------------------------------------ the runner's own files
@@ -268,8 +228,85 @@ fn lock_approvals() -> Result<fs::File> {
 }
 
 /// Why a job can't run now, or None when its approval covers what would run.
-pub fn approval_problem(job: &JobDto, r: &Resolved, at: i64) -> Option<String> {
-    approval_problem_in(read_json("approvals.json").get(&job.id), r, at)
+/// Checks an approval (from `effective_approval`) against what would run.
+pub fn approval_problem(approval: Option<&Value>, r: &Resolved, at: i64) -> Option<String> {
+    approval_problem_in(approval, r, at)
+}
+
+/// Checks an ECDSA P-256 signature (DER, as Android's Keystore makes it;
+/// high-S accepted) by a SEC1 public key.
+pub fn verify_p256(public_sec1: &[u8], msg: &[u8], der: &[u8]) -> bool {
+    use p256::ecdsa::signature::Verifier;
+    use p256::ecdsa::{Signature, VerifyingKey};
+    let Ok(key) = VerifyingKey::from_sec1_bytes(public_sec1) else { return false };
+    let Ok(sig) = Signature::from_der(der) else { return false };
+    let sig = sig.normalize_s().unwrap_or(sig);
+    key.verify(msg, &sig).is_ok()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// How far ahead of the runner's clock an approval may be dated.
+const CLOCK_SKEW: i64 = 300;
+
+/// The approval that applies to a job on this runner, with a note when a
+/// phone approval was set aside (and why). `devices` is the vault's device
+/// list (None before it has been fetched: phone approvals wait).
+pub fn effective_approval(store: &Store, job: &JobDto, me: &str, devices: Option<&[String]>, now: i64) -> (Option<Value>, Option<String>) {
+    let (phone, withdrawn) = store.engine.job_approval(job.id.clone());
+    let revoked_here = read_json("revocations.json").get(&job.id).and_then(Value::as_i64).unwrap_or(0);
+    let revoked = withdrawn.max(revoked_here);
+    let local = read_json("approvals.json").get(&job.id).cloned().filter(|a| a["approved_at"].as_i64().unwrap_or(0) > revoked);
+    let (phone, note) = match phone {
+        None => (None, None),
+        Some(v) => match check_phone_approval(&v, job, me, devices, revoked, now) {
+            Ok(a) => (a, None),
+            Err(why) => (None, Some(why)),
+        },
+    };
+    let at = |a: &Option<Value>| a.as_ref().and_then(|v| v["approved_at"].as_i64()).unwrap_or(i64::MIN);
+    let best = if at(&phone) > at(&local) { phone } else { local };
+    let note = if best.is_some() { None } else { note };
+    (best, note)
+}
+
+/// Ok(None) for a withdrawn approval; Err for one that doesn't count.
+fn check_phone_approval(v: &Value, job: &JobDto, me: &str, devices: Option<&[String]>, revoked: i64, now: i64) -> std::result::Result<Option<Value>, String> {
+    let approved_at = v["approved_at"].as_i64().unwrap_or(0);
+    if approved_at <= revoked {
+        return Ok(None);
+    }
+    let approver = v["approver"].as_str().unwrap_or_default();
+    let trusted = read_json("trusted-approvers.json");
+    let Some(pin) = trusted.get(approver) else {
+        return Err("approved on a device this runner doesn't trust yet: run `myterm runner trust` on the runner".into());
+    };
+    let name = pin["name"].as_str().unwrap_or("a phone").to_string();
+    if v["runner"].as_str() != Some(me) || v["job"].as_str() != Some(job.id.as_str()) {
+        return Err(format!("the approval from {name} is for another runner or job"));
+    }
+    match devices {
+        None => return Err("waiting to check the vault's devices".into()),
+        Some(d) if !d.iter().any(|x| x == approver) => return Err(format!("approved on {name}, which is no longer one of the vault's devices")),
+        _ => {}
+    }
+    let public = pin["public"].as_str().and_then(unhex).unwrap_or_default();
+    let sig = v["sig"].as_str().and_then(unhex).unwrap_or_default();
+    let Some(msg) = myterm_ffi::api::job_approval_message_of(v) else { return Err("malformed approval".into()) };
+    if !verify_p256(&public, &msg, &sig) {
+        return Err(format!("the approval's signature isn't {name}'s trusted key (a new key needs `myterm runner trust`)"));
+    }
+    if approved_at > now + CLOCK_SKEW {
+        return Err(format!("the approval from {name} is dated in the future (check the phone's clock)"));
+    }
+    let mut a = v.clone();
+    a["by"] = json!(format!("{name} (phone)"));
+    Ok(Some(a))
 }
 
 fn approval_problem_in(a: Option<&Value>, r: &Resolved, at: i64) -> Option<String> {
@@ -328,6 +365,9 @@ pub struct Runner {
     pub store: Arc<Store>,
     pub state: Map<String, Value>,
     pub me: String,
+    /// The vault's device ids, from the last sync (phone approvals from
+    /// devices that were removed don't count; None = not fetched yet).
+    pub devices: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -421,16 +461,26 @@ impl Runner {
     pub async fn tick(&mut self) -> Result<bool> {
         let t = now();
         let mut changed = false;
-        // Approvals made since the last pass go in this runner's audit log.
-        for (id, a) in read_json("approvals.json") {
-            let at = a["approved_at"].as_i64().unwrap_or(0);
-            if self.st(&id).get("approval_logged").and_then(Value::as_i64) != Some(at) {
-                self.store.engine.audit_job(true, a["name"].as_str().unwrap_or(&id).to_string(), format!("approved until {}", fmt(a["expires_at"].as_i64().unwrap_or(0))));
-                self.st(&id).insert("approval_logged".into(), json!(at));
+        let jobs: Vec<JobDto> = self.store.engine.list_jobs().into_iter().filter(|j| j.runner == self.me).collect();
+        for job in &jobs {
+            // New approvals go in this runner's audit log, and each job's
+            // state goes to the apps.
+            let (approval, _) = effective_approval(&self.store, job, &self.me, self.devices.as_deref(), t);
+            if let Some(a) = &approval {
+                let at = a["approved_at"].as_i64().unwrap_or(0);
+                if self.st(&job.id).get("approval_logged").and_then(Value::as_i64) != Some(at) {
+                    let by = a["by"].as_str().unwrap_or("runner").to_string();
+                    self.store.engine.audit_job(true, job.name.clone(), format!("approved until {} by {by}", fmt(a["expires_at"].as_i64().unwrap_or(0))));
+                    self.st(&job.id).insert("approval_logged".into(), json!(at));
+                    changed = true;
+                }
+            }
+            let status = status_of(&self.store, job, &self.me, self.devices.as_deref(), t).to_string();
+            if self.store.engine.job_status(job.id.clone()) != status {
+                self.store.engine.set_job_status(job.id.clone(), status)?;
                 changed = true;
             }
         }
-        let jobs: Vec<JobDto> = self.store.engine.list_jobs().into_iter().filter(|j| j.runner == self.me).collect();
         for job in jobs {
             let name = job.name.clone();
             match self.one(job, t).await {
@@ -487,7 +537,11 @@ impl Runner {
                 return self.record(job, data, "not_run", &e.to_string());
             }
         };
-        if let Some(why) = approval_problem(job, &r, t) {
+        let (approval, note) = effective_approval(&self.store, job, &self.me, self.devices.as_deref(), t);
+        if let Some(mut why) = approval_problem(approval.as_ref(), &r, t) {
+            if let Some(n) = note {
+                why = format!("{why} ({n})");
+            }
             let status = if why.contains("expired") { "approval_expired" } else { "needs_approval" };
             let data = run_record(job, status, &why, t, t, vec![]);
             self.notify(job, status, &why, &[]);
@@ -593,6 +647,10 @@ pub fn approve(store: &Store, job: &JobDto, for_secs: Option<i64>, yes: bool) ->
         return Ok(());
     }
     let _lock = lock_approvals()?;
+    let mut rev = read_json("revocations.json");
+    if rev.remove(&job.id).is_some() {
+        write_json("revocations.json", &rev)?;
+    }
     let mut all = read_json("approvals.json");
     let hosts: Map<String, Value> = r.routes.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     all.insert(
@@ -604,28 +662,113 @@ pub fn approve(store: &Store, job: &JobDto, for_secs: Option<i64>, yes: bool) ->
     Ok(())
 }
 
+/// Withdraws every approval of a job on this runner, including a signed
+/// one from a phone that's still synced (until approved again).
 pub fn revoke(job_id: &str) -> Result<bool> {
     let _lock = lock_approvals()?;
     let mut all = read_json("approvals.json");
     let had = all.remove(job_id).is_some();
     write_json("approvals.json", &all)?;
+    let mut rev = read_json("revocations.json");
+    rev.insert(job_id.to_string(), json!(now()));
+    write_json("revocations.json", &rev)?;
     Ok(had)
 }
 
-/// Approval state for `runner status`.
-pub fn approval_summary(store: &Store, job: &JobDto) -> String {
-    match resolve(store, job) {
-        Err(e) => format!("can't run: {e}"),
-        Ok(r) => match approval_problem(job, &r, now()) {
-            Some(p) => p,
-            None => {
-                let until = read_json("approvals.json")[&job.id]["expires_at"].as_i64().unwrap_or(0);
-                let left = until - now();
-                let warn = if left < 86400 { "  ⚠ expires within a day" } else if left < 7 * 86400 { "  ⚠ expires within a week" } else if left < 30 * 86400 { "  expires within 30 days" } else { "" };
-                format!("approved until {}{warn}", fmt(until))
-            }
-        },
+/// A job's state for the apps and `runner status`: state (approved,
+/// needs_approval, approval_expired, cant_run), detail, until, by.
+pub fn status_of(store: &Store, job: &JobDto, me: &str, devices: Option<&[String]>, t: i64) -> Value {
+    let r = match resolve(store, job) {
+        Ok(r) => r,
+        Err(e) => return json!({"state": "cant_run", "detail": format!("can't run: {e}")}),
+    };
+    let (approval, note) = effective_approval(store, job, me, devices, t);
+    match approval_problem(approval.as_ref(), &r, t) {
+        Some(p) => {
+            let state = if p.contains("expired") { "approval_expired" } else { "needs_approval" };
+            let detail = match note {
+                Some(n) => format!("{p} ({n})"),
+                None => p,
+            };
+            json!({"state": state, "detail": detail})
+        }
+        None => {
+            let a = approval.unwrap_or_default();
+            json!({"state": "approved", "until": a["expires_at"], "by": a["by"].as_str().unwrap_or("runner")})
+        }
     }
+}
+
+/// Approval state for `runner status`.
+pub fn approval_summary(store: &Store, job: &JobDto, me: &str, devices: Option<&[String]>) -> String {
+    let v = status_of(store, job, me, devices, now());
+    if v["state"] != "approved" {
+        return v["detail"].as_str().unwrap_or("").to_string();
+    }
+    let until = v["until"].as_i64().unwrap_or(0);
+    let left = until - now();
+    let warn = if left < 86400 { "  ⚠ expires within a day" } else if left < 7 * 86400 { "  ⚠ expires within a week" } else if left < 30 * 86400 { "  expires within 30 days" } else { "" };
+    format!("approved until {} by {}{warn}", fmt(until), v["by"].as_str().unwrap_or("runner"))
+}
+
+/// Pins approval keys (from the synced list) after you compare their
+/// fingerprints. `only`: a device id prefix or name to limit it to.
+pub fn trust(store: &Store, only: Option<&str>) -> Result<()> {
+    let mut pinned = read_json("trusted-approvers.json");
+    let keys: Vec<_> = store
+        .engine
+        .list_approval_keys()
+        .into_iter()
+        .filter(|k| only.is_none_or(|o| k.device_id.starts_with(o) || k.name.to_lowercase().contains(&o.to_lowercase())))
+        .collect();
+    if keys.is_empty() {
+        println!("No approval keys to trust{}. On the phone: Jobs, then the key button, then Create approval key; then sync.", only.map(|o| format!(" matching {o}")).unwrap_or_default());
+        return Ok(());
+    }
+    for k in keys {
+        let public = myterm_core::sha256::hex(&k.public_sec1);
+        let current = pinned.get(&k.device_id).and_then(|p| p["public"].as_str()).map(str::to_string);
+        if current.as_deref() == Some(public.as_str()) {
+            println!("{} ({}): trusted, {}", k.name, &k.device_id[..8.min(k.device_id.len())], k.fingerprint);
+            continue;
+        }
+        println!();
+        if current.is_some() {
+            println!("⚠ {} has a NEW approval key (made again, or its fingerprints changed). Approvals signed with the old one stop counting.", k.name);
+        }
+        println!("Device:      {} ({})", k.name, k.device_id);
+        println!("Key:         ECDSA P-256 in {}", if k.protection.is_empty() { "the phone's keystore" } else { k.protection.as_str() });
+        println!("Fingerprint: {}", k.fingerprint);
+        println!("Compare it with the phone: Jobs, then the key button.");
+        if !crate::prompt::yes("Trust approvals signed by this key on this runner?", false)? {
+            println!("Not trusted.");
+            continue;
+        }
+        let _lock = lock_approvals()?;
+        pinned.insert(k.device_id.clone(), json!({"public": public, "name": k.name, "fingerprint": k.fingerprint, "pinned_at": now()}));
+        write_json("trusted-approvers.json", &pinned)?;
+        println!("Trusted. Jobs approved on {} now run here.", k.name);
+    }
+    Ok(())
+}
+
+/// Stops trusting a device's approval key.
+pub fn untrust(device: &str) -> Result<bool> {
+    let _lock = lock_approvals()?;
+    let mut pinned = read_json("trusted-approvers.json");
+    let id = pinned.iter().find(|(id, p)| id.starts_with(device) || p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(device))).map(|(id, _)| id.clone());
+    let Some(id) = id else { return Ok(false) };
+    pinned.remove(&id);
+    write_json("trusted-approvers.json", &pinned)?;
+    Ok(true)
+}
+
+/// The pinned approvers: (device id, name, fingerprint).
+pub fn trusted() -> Vec<(String, String, String)> {
+    read_json("trusted-approvers.json")
+        .iter()
+        .map(|(id, p)| (id.clone(), p["name"].as_str().unwrap_or("").to_string(), p["fingerprint"].as_str().unwrap_or("").to_string()))
+        .collect()
 }
 
 pub fn read_state() -> Map<String, Value> {
@@ -687,6 +830,40 @@ mod tests {
             routes: routes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             core: core.into(),
         }
+    }
+
+    #[test]
+    fn phone_signatures_check_out() {
+        // Made with: openssl dgst -sha256 -sign (DER, as Android's Keystore signs).
+        let public = unhex("04857d3c768c561c31e4b5e1216a532fcba850118ab2b76b2640cbf80311c5e8073720a6ad18d4a5822c4ae8bd79f721d0175f62112eff9f6c741d14d113ec9bcc").unwrap();
+        let low = unhex("304402207f714e1dd683c9d6983344c490f0f0306bf85f501ab397a75ecfd66f0b6190bd02202eccbd0a3b58bcbb27fc433a7f28b4f6611fdb4cd4c0e30526fff802c2b87cd0").unwrap();
+        let high = unhex("304502207f714e1dd683c9d6983344c490f0f0306bf85f501ab397a75ecfd66f0b6190bd022100d13342f4c4a74345d803bcc580d74b095bc71f60d256bb7fccb9d2c039aaa881").unwrap();
+        let msg = b"myterm test message";
+        assert!(verify_p256(&public, msg, &low));
+        assert!(verify_p256(&public, msg, &high), "Android doesn't normalise S");
+        assert!(!verify_p256(&public, b"myterm test messagE", &low));
+        let mut other = public.clone();
+        other[64] ^= 1;
+        assert!(!verify_p256(&other, msg, &low));
+        assert!(!verify_p256(&public, msg, b"not a signature"));
+        assert!(!verify_p256(&[], msg, &low));
+    }
+
+    #[test]
+    fn approval_messages_bind_every_field() {
+        let hosts: BTreeMap<String, String> = [("a".to_string(), "ops@10.0.0.1:22".to_string())].into();
+        let m = myterm_ffi::api::job_approval_message("job1", "runner1", "core1", &hosts, 100, 200);
+        let v = json!({"job": "job1", "runner": "runner1", "core": "core1", "hosts": {"a": "ops@10.0.0.1:22"}, "approved_at": 100, "expires_at": 200, "name": "ignored"});
+        assert_eq!(myterm_ffi::api::job_approval_message_of(&v).unwrap(), m);
+        for (k, val) in [("job", json!("job2")), ("runner", json!("r2")), ("core", json!("c2")), ("approved_at", json!(101)), ("expires_at", json!(201)), ("hosts", json!({"a": "ops@10.0.0.9:22"}))] {
+            let mut w = v.clone();
+            w[k] = val;
+            assert_ne!(myterm_ffi::api::job_approval_message_of(&w).unwrap(), m, "{k}");
+        }
+        // Fields can't run into each other.
+        let m2 = myterm_ffi::api::job_approval_message("job", "1runner1", "core1", &hosts, 100, 200);
+        assert_ne!(m, m2);
+        assert!(myterm_ffi::api::job_approval_message_of(&json!({"job": "x"})).is_none());
     }
 
     #[test]

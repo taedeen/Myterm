@@ -107,6 +107,95 @@ pub struct JobRunDto {
     pub data: String,
 }
 
+/// What a job would run, worked out from the vault as it is now: the
+/// command, each host with its route, and the hash an approval covers.
+pub struct JobPlanDto {
+    pub command: String,
+    pub hosts: Vec<JobPlanHostDto>,
+    /// SHA-256 of command, schedule and runner.
+    pub core: String,
+    pub repeating: bool,
+    /// Longest approval allowed: 96 hours one-off, 365 days repeating.
+    pub max_approval_s: i64,
+}
+
+pub struct JobPlanHostDto {
+    pub id: String,
+    pub label: String,
+    /// "user@address:port", jump hosts first, joined by ">".
+    pub route: String,
+    pub certificate: bool,
+}
+
+/// What a phone signs to approve a job, and the record it becomes.
+pub struct JobApprovalRequestDto {
+    /// The approval record (JSON) without its signature.
+    pub payload: String,
+    /// The exact bytes to sign.
+    pub message: Vec<u8>,
+}
+
+/// A device's approval key (its public half, as synced). Runners trust a
+/// key only after `myterm runner trust` pins it locally.
+pub struct ApprovalKeyDto {
+    pub device_id: String,
+    pub name: String,
+    pub public_sec1: Vec<u8>,
+    pub protection: String,
+    /// "1a2b 3c4d …": what `myterm runner trust` shows.
+    pub fingerprint: String,
+}
+
+pub const JOB_ONEOFF_MAX_S: i64 = 96 * 3600;
+pub const JOB_REPEAT_MAX_S: i64 = 365 * 86400;
+const K_APPROVAL_KEY: &str = "approval_key";
+const K_JOB_APPROVAL: &str = "job_approval";
+const K_JOB_STATUS: &str = "job_status";
+
+#[frb(ignore)]
+/// The bytes an approval signature covers: a domain tag, then each field
+/// length-prefixed (u32 big-endian), hosts sorted by id.
+pub fn job_approval_message(job_id: &str, runner: &str, core: &str, hosts: &std::collections::BTreeMap<String, String>, approved_at: i64, expires_at: i64) -> Vec<u8> {
+    let mut out = b"myterm-job-approval-v1".to_vec();
+    let mut put = |b: &[u8]| {
+        out.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        out.extend_from_slice(b);
+    };
+    put(job_id.as_bytes());
+    put(runner.as_bytes());
+    put(core.as_bytes());
+    put(approved_at.to_string().as_bytes());
+    put(expires_at.to_string().as_bytes());
+    put(hosts.len().to_string().as_bytes());
+    for (id, route) in hosts {
+        put(id.as_bytes());
+        put(route.as_bytes());
+    }
+    out
+}
+
+#[frb(ignore)]
+/// The signed message of an approval record (its JSON), or None if malformed.
+pub fn job_approval_message_of(v: &serde_json::Value) -> Option<Vec<u8>> {
+    let hosts: std::collections::BTreeMap<String, String> =
+        v["hosts"].as_object()?.iter().map(|(k, r)| Some((k.clone(), r.as_str()?.to_string()))).collect::<Option<_>>()?;
+    Some(job_approval_message(v["job"].as_str()?, v["runner"].as_str()?, v["core"].as_str()?, &hosts, v["approved_at"].as_i64()?, v["expires_at"].as_i64()?))
+}
+
+#[frb(ignore)]
+/// "1a2b 3c4d 5e6f 7a8b 9c0d 1e2f 3a4b 5c6d": SHA-256 of the SEC1 key, first 16 bytes.
+pub fn approval_key_fingerprint_of(public_sec1: &[u8]) -> String {
+    let h = myterm_core::sha256::hex(&myterm_core::sha256::digest(public_sec1)[..16]);
+    h.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).to_string()).collect::<Vec<_>>().join(" ")
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
 /// The host health card (see `myterm_core::health`).
 pub struct HealthDto {
     pub uptime: Option<String>,
@@ -1226,6 +1315,177 @@ impl MyTerm {
                 (!data.is_empty() && st.field(&rid, "job") == job_id).then(|| JobRunDto { job_id: job_id.clone(), slot, data })
             })
             .collect()
+    }
+
+    /// What a job runs now: its command (a snippet's body), its hosts with
+    /// their routes, and the hash its approval covers. Errors say why it
+    /// can't run at all.
+    #[frb(sync)]
+    pub fn plan_job(&self, job: JobDto) -> anyhow::Result<JobPlanDto> {
+        let command = if job.snippet_id.is_empty() {
+            job.command.clone()
+        } else {
+            let s = self.list_snippets().into_iter().find(|s| s.id == job.snippet_id).ok_or_else(|| anyhow::anyhow!("its snippet was deleted"))?;
+            if !s.params.is_empty() {
+                anyhow::bail!("its snippet asks for values ({{{{{}}}}}), which a scheduled job can't give", s.params.join("}}, {{"));
+            }
+            s.body
+        };
+        if command.trim().is_empty() {
+            anyhow::bail!("it has no command");
+        }
+        let schedule = job.schedule.trim().to_string();
+        let repeating = !schedule.starts_with("once:");
+        let all = self.list_hosts();
+        let mut picked: Vec<&HostDto> = Vec::new();
+        for id in &job.host_ids {
+            if let Some(h) = all.iter().find(|h| &h.id == id) {
+                if !picked.iter().any(|x| x.id == h.id) {
+                    picked.push(h);
+                }
+            }
+        }
+        for t in &job.tags {
+            let t = t.to_lowercase();
+            for h in all.iter().filter(|h| h.tags.iter().any(|x| x.to_lowercase() == t)) {
+                if !picked.iter().any(|x| x.id == h.id) {
+                    picked.push(h);
+                }
+            }
+        }
+        if picked.is_empty() {
+            anyhow::bail!("none of its hosts exist any more");
+        }
+        if picked.len() as u32 > job.max_hosts.max(1) {
+            anyhow::bail!("it reaches {} hosts, more than its limit of {}", picked.len(), job.max_hosts);
+        }
+        let mut hosts = Vec::new();
+        for h in picked {
+            hosts.push(JobPlanHostDto {
+                id: h.id.clone(),
+                label: if h.label.is_empty() { h.address.clone() } else { h.label.clone() },
+                route: self.host_route(h.id.clone())?.join(">"),
+                certificate: h.use_certificate == Some(true),
+            });
+        }
+        let core = myterm_core::sha256::hex(&myterm_core::sha256::digest(format!("myterm-job-v1\n{command}\n{schedule}\n{}", job.runner).as_bytes()));
+        Ok(JobPlanDto { command, hosts, core, repeating, max_approval_s: if repeating { JOB_REPEAT_MAX_S } else { JOB_ONEOFF_MAX_S } })
+    }
+
+    /// Phone approval, step 1: what to sign to approve `job_id` from
+    /// `approved_at` until `expires_at` (unix seconds).
+    #[frb(sync)]
+    pub fn prepare_job_approval(&self, job_id: String, approved_at: i64, expires_at: i64) -> anyhow::Result<JobApprovalRequestDto> {
+        let job = self.list_jobs().into_iter().find(|j| j.id == job_id).ok_or_else(|| anyhow::anyhow!("no such job"))?;
+        let plan = self.plan_job(job.clone())?;
+        if expires_at <= approved_at || expires_at - approved_at > plan.max_approval_s {
+            anyhow::bail!("{} jobs can be approved for at most {}", if plan.repeating { "repeating" } else { "one-off" }, if plan.repeating { "365 days" } else { "96 hours" });
+        }
+        let hosts: std::collections::BTreeMap<String, String> = plan.hosts.iter().map(|h| (h.id.clone(), h.route.clone())).collect();
+        let message = job_approval_message(&job.id, &job.runner, &plan.core, &hosts, approved_at, expires_at);
+        let payload = serde_json::json!({
+            "job": job.id, "name": job.name, "runner": job.runner, "core": plan.core, "hosts": hosts,
+            "approved_at": approved_at, "expires_at": expires_at, "approver": self.st().device_id,
+        });
+        Ok(JobApprovalRequestDto { payload: payload.to_string(), message })
+    }
+
+    /// Phone approval, step 2: stores the signed approval (DER ECDSA
+    /// signature by this device's approval key) for the runner to check.
+    pub fn record_job_approval(&self, payload: String, signature: Vec<u8>) -> anyhow::Result<()> {
+        let mut v: serde_json::Value = serde_json::from_str(&payload)?;
+        if job_approval_message_of(&v).is_none() || signature.is_empty() {
+            anyhow::bail!("not an approval");
+        }
+        v["sig"] = serde_json::json!(myterm_core::sha256::hex(&signature));
+        let job = v["job"].as_str().unwrap_or_default().to_string();
+        let name = v["name"].as_str().unwrap_or_default().to_string();
+        let until = v["expires_at"].as_i64().unwrap_or(0);
+        {
+            let mut st = self.st();
+            let t = now();
+            let id = format!("{job}.approval");
+            st.put_field(K_JOB_APPROVAL, &id, "job", &job, t)?;
+            st.put_field(K_JOB_APPROVAL, &id, "data", &v.to_string(), t)?;
+        }
+        self.audit_job(true, name, format!("approved on this device until {until} (unix time)"));
+        Ok(())
+    }
+
+    /// Withdraws a job's approval (from any device): its runner stops
+    /// running it, including an approval made on the runner itself.
+    pub fn withdraw_job_approval(&self, job_id: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        let id = format!("{job_id}.approval");
+        st.put_field(K_JOB_APPROVAL, &id, "job", &job_id, t)?;
+        st.put_field(K_JOB_APPROVAL, &id, "revoked", &t.to_string(), t)
+    }
+
+    /// The synced (signed) approval of a job, as JSON, and when it was
+    /// last withdrawn (0 = never).
+    #[frb(ignore)]
+    pub fn job_approval(&self, job_id: String) -> (Option<serde_json::Value>, i64) {
+        let st = self.st();
+        let id = format!("{job_id}.approval");
+        if st.field(&id, "job") != job_id {
+            return (None, 0);
+        }
+        let v = serde_json::from_str::<serde_json::Value>(&st.field(&id, "data")).ok().filter(|v| v["job"].as_str() == Some(job_id.as_str()));
+        (v, st.field(&id, "revoked").parse().unwrap_or(0))
+    }
+
+    /// Publishes this device's approval key, so runners can be told to trust it.
+    pub fn publish_approval_key(&self, public_sec1: Vec<u8>, protection: String, name: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        let id = format!("approvalkey-{}", st.device_id);
+        let device = st.device_id.clone();
+        st.put_field(K_APPROVAL_KEY, &id, "device", &device, t)?;
+        st.put_field(K_APPROVAL_KEY, &id, "public", &myterm_core::sha256::hex(&public_sec1), t)?;
+        st.put_field(K_APPROVAL_KEY, &id, "protection", &protection, t)?;
+        st.put_field(K_APPROVAL_KEY, &id, "name", &name, t)
+    }
+
+    #[frb(sync)]
+    pub fn list_approval_keys(&self) -> Vec<ApprovalKeyDto> {
+        let st = self.st();
+        st.ids_of(K_APPROVAL_KEY)
+            .iter()
+            .filter_map(|id| {
+                let public_sec1 = unhex(&st.field(id, "public"))?;
+                (public_sec1.len() == 65).then(|| ApprovalKeyDto {
+                    device_id: st.field(id, "device"),
+                    name: st.field(id, "name"),
+                    fingerprint: approval_key_fingerprint_of(&public_sec1),
+                    public_sec1,
+                    protection: st.field(id, "protection"),
+                })
+            })
+            .collect()
+    }
+
+    #[frb(sync)]
+    pub fn approval_key_fingerprint(&self, public_sec1: Vec<u8>) -> String {
+        approval_key_fingerprint_of(&public_sec1)
+    }
+
+    /// Runner only: the job's state for the apps (JSON: state, detail,
+    /// until, by), written when it changes.
+    pub fn set_job_status(&self, job_id: String, status: String) -> anyhow::Result<()> {
+        let mut st = self.st();
+        let t = now();
+        let id = format!("{job_id}.status");
+        st.put_field(K_JOB_STATUS, &id, "job", &job_id, t)?;
+        st.put_field(K_JOB_STATUS, &id, "data", &status, t)
+    }
+
+    /// The runner's last word on a job (JSON), or "" before it has seen it.
+    #[frb(sync)]
+    pub fn job_status(&self, job_id: String) -> String {
+        let st = self.st();
+        let id = format!("{job_id}.status");
+        if st.field(&id, "job") == job_id { st.field(&id, "data") } else { String::new() }
     }
 
     /// Where a host is really reached: `user@address:port` for each hop,

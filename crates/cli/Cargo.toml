@@ -23,6 +23,7 @@ chrono-tz = "0.10"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 croner = "3"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 crossterm = "0.28"
 getrandom = "0.2"
 libc = "0.2"
